@@ -17,6 +17,8 @@
    M4 可回答题，有模型认为说明书里没有答案
    M5 有模型认为题目有歧义
 没有任何标记的题算「机器通过」，不需要人看。模型结果缓存在 data/.cache/golden-check/，重跑不花钱。
+人工看过、结论是「不改」的题记进 evals/golden/reviewed.json（带题目内容的哈希）：
+内容没变就归入「人工已核对」，不再列出；题目改过，哈希对不上，会重新列出。
 """
 
 import hashlib
@@ -37,6 +39,7 @@ from aftersales.rag.cache import DiskCache  # noqa: E402
 from aftersales.rag.documents import split_document  # noqa: E402
 
 GOLDEN = ROOT / "evals/golden/rag.jsonl"
+REVIEWED = ROOT / "evals/golden/reviewed.json"
 PDF_DIR = ROOT / "data/manuals/pdf"
 PRODUCT_DOC = {"X1": "nimbo-air-x1", "X2": "nimbo-swim-x2", "Pro": "nimbo-pro"}
 WIDE = 3
@@ -73,6 +76,10 @@ COMPARE_PROMPT = """对比两个回答在事实上是否一致：
 
 def hash_text(text: str) -> str:  # 提示词改了，缓存自动失效
     return hashlib.sha1(text.encode()).hexdigest()[:8]
+
+
+def case_hash(case) -> str:
+    return hash_text(json.dumps([case["question"], case["evidence"], case["reference"]], ensure_ascii=False))
 
 
 def chunk_union(chunks, group):
@@ -187,18 +194,26 @@ def main():
     ]
     cache = DiskCache("golden-check")
 
-    flagged, passed = [], []
+    reviewed = json.loads(REVIEWED.read_text(encoding="utf-8")) if REVIEWED.exists() else {}
+    flagged, passed, accepted = [], [], []
     for case in cases:
         flags = rule_checks(case, chunks)
         mflags, detail = model_checks(case, corpus, blinders, judge, cache)
         flags += mflags
+        r = reviewed.get(case["id"])
+        if flags and r and r["hash"] == case_hash(case):
+            print(f"{case['id']} 人工已核对")
+            accepted.append((case, r["note"]))
+            continue
+        if flags and r:
+            flags.append("R 题目在人工核对后改过，需要重新核对")
         print(f"{case['id']} {'通过' if not flags else '待看 ' + ' / '.join(f[:2] for f in flags)}")
         (flagged if flags else passed).append((case, flags, detail))
 
     flagged.sort(key=lambda x: (priority(x[1]), x[0]["id"]))
     lines = [
         f"# golden 核对报告（{datetime.now():%Y-%m-%d %H:%M}）", "",
-        f"共 {len(cases)} 题：机器通过 {len(passed)} 题，待人工看 {len(flagged)} 题。",
+        f"共 {len(cases)} 题：机器通过 {len(passed)} 题，人工已核对 {len(accepted)} 题，待人工看 {len(flagged)} 题。",
         f"盲答模型：{', '.join(blinders)}；对比裁判：{s.cheap_model}。", "",
         "## 怎么看", "",
         "每题按下面的顺序核对，只改 `evals/golden/rag.py`，改完运行 `make pdf` 重新生成 jsonl，再重跑本脚本：", "",
@@ -207,7 +222,7 @@ def main():
         "3. 有歧义标记（M5）：换一种问法，让问题只有一种理解，比如补上产品名。",
         "4. 无答案题被认为能答（M3）：看模型给的依据。原文确实能回答 → 改成可回答题并补证据和参考答案；只是相关但答不了 → 保留。",
         "5. 证据问题（E1–E4）：E1 改关键词；E2 换成更具体的关键词（比如用表格里的整格内容）；E3 核对数字；E4 核对问题和证据是不是同一款产品。",
-        "6. 看完一题在下面的方框里打勾，写结论（不改 / 改了什么）。", "",
+        "6. 看完一题在下面的方框里打勾，写结论（不改 / 改了什么）。结论是「不改」的，把题号、结论记进 `evals/golden/reviewed.json`，下次不再列出。", "",
         "优先级：🔴 很可能有错 → 🟡 需要判断 → ⚪ 轻微（通常不用改）。", "",
     ]
     icon = {0: "🔴", 1: "🟡", 2: "⚪"}
@@ -223,11 +238,12 @@ def main():
             cmp = b.get("compare")
             verdict = f"，对比：{cmp['verdict']}（{cmp['reason']}）" if cmp else ""
             lines += [f"**{name} 盲答**（能答={b['answerable']}{verdict}）：{b['answer'] or '—'}", "", f"> 依据：{b['quote'] or '—'}", ""]
+    lines += ["## 人工已核对（不改）", ""] + [f"- {c['id']}：{note}" for c, note in accepted] + [""]
     lines += ["## 机器通过的题", "", ", ".join(c["id"] for c, _, _ in passed), ""]
 
     out = ROOT / f"evals/results/golden-check-{datetime.now():%Y%m%d-%H%M%S}.md"
     out.write_text("\n".join(lines), encoding="utf-8")
-    print(f"\n机器通过 {len(passed)}，待看 {len(flagged)}；报告：{out.relative_to(ROOT)}")
+    print(f"\n机器通过 {len(passed)}，人工已核对 {len(accepted)}，待看 {len(flagged)}；报告：{out.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

@@ -41,10 +41,10 @@
 {"id": "rag-41", "type": "policy", "question": "退款多久能到账？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["原路退回"]}], "reference": "收到商品检测通过后 3 个工作日内原路退回。"}
 {"id": "rag-42", "type": "policy", "question": "退货审核通过以后，多久之内要寄回？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["7 天内寄回"]}], "reference": "7 天内寄回，超时申请自动关闭。"}
 {"id": "rag-43", "type": "policy", "question": "电池不耐用了能免费换吗？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["60%"]}], "reference": "保修期 1 年内续航低于标称的 60% 可免费更换。"}
-{"id": "rag-44", "type": "multi", "question": "游泳的时候能用 X2 听我自己存的歌吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["IP68"]}, {"doc": "nimbo-swim-x2", "kw": ["MP3 模式"]}], "reference": "可以，X2 是 IP68，游泳时切换到 MP3 模式播放耳机里存的歌。"}
+{"id": "rag-44", "type": "multi", "question": "游泳的时候能用 X2 听我自己存的歌吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["IP68"]}, {"doc": "nimbo-swim-x2", "kw": ["游泳时请切换到 MP3 模式"]}], "reference": "可以，X2 是 IP68，游泳时切换到 MP3 模式播放耳机里存的歌。"}
 {"id": "rag-45", "type": "multi", "question": "X1 和 X2 哪个更轻？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["26 克"]}, {"doc": "nimbo-swim-x2", "kw": ["29 克"]}], "reference": "X1 更轻：X1 26 克，X2 29 克。"}
-{"id": "rag-46", "type": "multi", "question": "X2 在海里游泳进水坏了，保修吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["进水导致的损坏"]}, {"doc": "nimbo-service-policy", "kw": ["Nimbo Swim X2"]}], "reference": "保修，海水游泳在 X2 的使用范围内；热水、桑拿、潜水进水不保修。"}
-{"id": "rag-47", "type": "multi", "question": "Nimbo 哪几款耳机能连两台设备？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["2 台设备"]}, {"doc": "nimbo-pro", "kw": ["2 台设备"]}], "reference": "X1 和 Pro 支持，X2 不支持。"}
+{"id": "rag-46", "type": "multi", "question": "X2 在海里游泳进水坏了，保修吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["进水导致的损坏"]}, {"doc": "nimbo-service-policy", "kw": ["Nimbo Swim X2"]}], "reference": "保修。X2 可以在海水等开放水域游泳，只要在 2 米水深、2 小时以内，进水损坏就在保修范围内；在热水、桑拿中使用，或用于潜水、冲浪进水的，不保修。"}
+{"id": "rag-47", "type": "multi", "question": "Nimbo 哪几款耳机能连两台设备？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["2 台设备"]}, {"doc": "nimbo-pro", "kw": ["2 台设备"]}, {"doc": "nimbo-swim-x2", "kw": ["不支持多点连接"]}], "reference": "X1 和 Pro 支持同时连接 2 台设备，X2 不支持。"}
 {"id": "rag-48", "type": "no_answer", "question": "Pro 充电盒红灯一直闪是什么意思？", "evidence": [], "reference": ""}
 {"id": "rag-49", "type": "no_answer", "question": "X1 的发声单元尺寸是多少？", "evidence": [], "reference": ""}
 {"id": "rag-50", "type": "no_answer", "question": "X2 卖多少钱？", "evidence": [], "reference": ""}

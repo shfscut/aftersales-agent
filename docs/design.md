@@ -115,7 +115,8 @@ stateDiagram-v2
 | embedding / rerank | 硅基流动免费 `bge-m3` / `bge-reranker-v2-m3` | 同 |
 | 追踪 | LangSmith（无 key 不开） | 同 |
 
-已验证（2026-12-24 spike）：OpenAI 兼容网关上两个对话模型的工具调用、流式、流式工具调用、token 用量都正常。
+已验证（2026-12-24 spike）：OpenAI 兼容网关上两个对话模型的工具调用、流式、流式工具调用、token 用量都正常；`with_structured_output` 须用 `method="function_calling"`（默认 json_schema 被网关拒绝）。
+硅基流动免费版评测时触发 429：加了本地缓存和退避重试，没有换 `Pro/`（D19 推翻条件未触发）。
 
 | # | 决定 | 原因 | 什么情况下推翻 |
 |---|---|---|---|
@@ -155,3 +156,4 @@ stateDiagram-v2
 | D21 | 虚构说明书 + 自建 golden 约 60 题 | 数据可控，可埋表格 / 跨段落难点，许可无风险 | 评测区分度不够 → 加难题 |
 | D22 | 工具失败由代码兜底建工单 | 关键路径确定性，可写测试 | — |
 | D23 | 按 M1–M5 推进 | M1 就有评测数字，M3 核心亮点齐 | — |
+| D24 | PDF 解析用 PyMuPDF 自写 loader，不用 pymupdf4llm（2026-12-24 本人决定） | 解析逻辑自己可控、能讲清；pymupdf4llm 版面模式会挪动换行处的英文 / 数字 | 遇到扫描件、复杂版式需要 OCR / 版面模型 |

@@ -9,17 +9,19 @@ from langchain_openai import OpenAIEmbeddings
 from langchain_postgres import PGEngine, PGVectorStore
 
 from aftersales.config import get_settings
+from aftersales.rag.cache import CachedEmbeddings
 
 
 def get_embeddings() -> Embeddings:
     s = get_settings()
-    return OpenAIEmbeddings(
+    inner = OpenAIEmbeddings(
         model=s.embed_model,
         base_url=s.siliconflow_base_url,
         api_key=s.siliconflow_api_key,
         check_embedding_ctx_length=False,  # 非 OpenAI 模型，跳过 tiktoken 切分
         chunk_size=32,
     )
+    return CachedEmbeddings(inner, s.embed_model)
 
 
 @lru_cache

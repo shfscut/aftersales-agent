@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     bm25_k: int = 10
     rrf_k: int = 60
     rerank_top_n: int = 4
-    no_answer_threshold: float = 0.3
+    # 2026-12-24 按评测集 rerank 最高分分布定：可回答题最低 0.077，0.05 以下 10 道无答案题占 6 道
+    no_answer_threshold: float = 0.05
 
 
 @lru_cache

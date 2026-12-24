@@ -21,22 +21,29 @@ from pydantic import BaseModel, Field
 
 from aftersales.biz.tickets import TicketService
 
+MAX_PARSE_ATTEMPTS = 2
+
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
 
 REWRITE_PROMPT = """把用户最后一个问题改写成一个独立、完整的检索问题：补全指代的产品名和上下文，只输出改写后的问题。"""
 
-ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。只根据下面编号的资料回答用户问题。
-- 资料里能找到答案：answerable=true，用简洁的中文回答，cited 填所用资料的编号。
-- 资料里找不到答案，或资料讲的是另一款产品：answerable=false，不要猜。
-- 不要提及「资料」「编号」等字眼，直接回答。
+ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资料回答用户问题，按顺序填写：
+1. quote：先从资料里摘出能回答问题的原文（可以是表格里的一行）；找不到就留空。
+2. answer：根据摘出的原文，用简洁的中文回答；不要提「资料」「编号」等字眼。
+3. answerable：quote 能支撑 answer 就填 true。只要资料里有答案就算可回答，哪怕只能回答一部分。
+   资料完全没有涉及，或只讲了别的产品而没有讲用户问的这款，才填 false，不要猜。
+4. cited：quote 来自哪几条资料的编号。
 
 {context}"""
 
 
 class Answer(BaseModel):
-    answerable: bool = Field(description="资料里是否有足够信息回答")
-    answer: str = Field(description="给用户的回答；answerable=false 时留空")
-    cited: list[int] = Field(default_factory=list, description="引用的资料编号，从 1 开始")
+    """字段顺序就是生成顺序：先摘原文、再回答、最后判断能否回答，避免模型没看资料就先下结论。"""
+
+    quote: str = Field(default="", description="资料中能回答问题的原文；找不到留空")
+    answer: str = Field(default="", description="给用户的回答")
+    answerable: bool = Field(description="quote 是否足以支撑回答")
+    cited: list[int] = Field(default_factory=list, description="quote 所在资料的编号，从 1 开始")
 
 
 class QAState(TypedDict, total=False):
@@ -84,10 +91,14 @@ def gate(state: QAState, runtime: Runtime[QAContext]) -> Literal["generate", "no
 def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     docs = state["docs"]
     context = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs, start=1))
-    ans: Answer = runtime.context.llm.with_structured_output(Answer).invoke(
-        [SystemMessage(ANSWER_PROMPT.format(context=context)), HumanMessage(_last_question(state))]
-    )
-    if not ans.answerable:
+    structured = runtime.context.llm.with_structured_output(Answer, method="function_calling")
+    prompt = [SystemMessage(ANSWER_PROMPT.format(context=context)), HumanMessage(_last_question(state))]
+    ans: Answer | None = None
+    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，解析结果为 None
+        ans = structured.invoke(prompt)
+        if ans is not None:
+            break
+    if ans is None or not ans.answerable:  # 仍然拿不到就按拒答处理，不把半成品给用户
         return {"outcome": "no_answer"}
     cited = [docs[i - 1] for i in dict.fromkeys(ans.cited) if 1 <= i <= len(docs)]
     citations = [

@@ -29,7 +29,7 @@ class FakeLLM:
     def invoke(self, _messages, config=None):
         return AIMessage(self.rewrite)
 
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, **_):
         def run(_):
             self.generate_calls += 1
             return self.answer
@@ -99,3 +99,26 @@ def test_s5_ticket_is_idempotent_per_thread_and_reason():
     a = tickets.create("th_1", "no_answer", "q1")
     b = tickets.create("th_1", "no_answer", "q2")
     assert a == b and len(tickets.tickets) == 1
+
+
+class FlakyLLM(FakeLLM):
+    """第一次结构化输出返回 None（模型没调用工具），第二次正常。"""
+
+    def with_structured_output(self, schema, **_):
+        def run(_):
+            self.generate_calls += 1
+            return None if self.generate_calls == 1 else self.answer
+
+        return RunnableLambda(run)
+
+
+def test_s1_retries_when_structured_output_missing():
+    llm = FlakyLLM(Answer(answerable=True, answer="ok", cited=[1]))
+    out, _, _ = run(llm, [doc(1, "x", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
+    assert out["outcome"] == "answered" and llm.generate_calls == 2
+
+
+def test_s5_structured_output_always_missing_falls_back_to_ticket():
+    llm = FakeLLM(None)
+    out, tickets, _ = run(llm, [doc(1, "x", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
+    assert out["outcome"] == "no_answer" and len(tickets.tickets) == 1

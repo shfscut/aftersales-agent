@@ -14,6 +14,7 @@ from langchain_core.retrievers import BaseRetriever
 from rank_bm25 import BM25Okapi
 
 from aftersales.config import get_settings
+from aftersales.rag.cache import DiskCache, with_backoff
 
 jieba.setLogLevel(logging.WARNING)
 
@@ -87,21 +88,31 @@ def siliconflow_rerank(query: str, docs: list[Document], top_n: int) -> list[Doc
     if not docs:
         return []
     s = get_settings()
-    resp = httpx.post(
-        f"{s.siliconflow_base_url}/rerank",
-        headers={"Authorization": f"Bearer {s.siliconflow_api_key}"},
-        json={
-            "model": s.rerank_model,
-            "query": query,
-            "documents": [d.page_content for d in docs],
-            "top_n": top_n,
-            "return_documents": False,
-        },
-        timeout=30,
-    )
-    resp.raise_for_status()
+    cache = DiskCache("rerank")
+    key = "\n".join([s.rerank_model, str(top_n), query, *[d.page_content for d in docs]])
+    results = cache.get(key)
+    if results is None:
+
+        def call():
+            resp = httpx.post(
+                f"{s.siliconflow_base_url}/rerank",
+                headers={"Authorization": f"Bearer {s.siliconflow_api_key}"},
+                json={
+                    "model": s.rerank_model,
+                    "query": query,
+                    "documents": [d.page_content for d in docs],
+                    "top_n": top_n,
+                    "return_documents": False,
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            return resp.json()["results"]
+
+        results = with_backoff(call)
+        cache.set(key, results)
     out = []
-    for r in resp.json()["results"]:
+    for r in results:
         d = docs[r["index"]]
         out.append(Document(id=d.id, page_content=d.page_content, metadata={**d.metadata, "rerank_score": r["relevance_score"]}))
     return out

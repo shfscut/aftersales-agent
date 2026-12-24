@@ -102,7 +102,7 @@ def eval_answers(cases, table: str) -> dict:
     s = get_settings()
     retriever = build_retriever("hybrid_rerank", table)
     cheap = get_chat_model("cheap")
-    judge = get_chat_model("judge").with_structured_output(Verdict)
+    judge = get_chat_model("judge").with_structured_output(Verdict, method="function_calling")
     graph = build_product_qa_graph()
     details = []
     with get_usage_metadata_callback() as usage:

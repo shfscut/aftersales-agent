@@ -115,7 +115,7 @@ stateDiagram-v2
 | embedding / rerank | 硅基流动免费 `bge-m3` / `bge-reranker-v2-m3` | 同 |
 | 追踪 | LangSmith（无 key 不开） | 同 |
 
-已验证（2026-12-24 spike）：OpenAI 兼容网关上两个对话模型的工具调用、流式、流式工具调用、token 用量都正常；`with_structured_output` 须用 `method="function_calling"`（默认 json_schema 被网关拒绝）。
+已验证（2026-12-24 spike）：OpenAI 兼容网关上两个对话模型的工具调用、流式、流式工具调用、token 用量都正常；`with_structured_output` 须用 `method="function_calling"`（默认 json_schema 被网关拒绝）。网关上的 Claude 不支持强制 `tool_choice`（"tool" / "any"），结构化输出要加 `tool_choice="auto"` 并在拿不到结果时重试；M2 的强模型 agent 同样适用。
 硅基流动免费版评测时触发 429：加了本地缓存和退避重试，没有换 `Pro/`（D19 推翻条件未触发）。
 
 | # | 决定 | 原因 | 什么情况下推翻 |

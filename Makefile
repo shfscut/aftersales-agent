@@ -1,4 +1,4 @@
-.PHONY: up test test-real pdf ingest eval eval-full
+.PHONY: up test test-real pdf ingest eval eval-full golden-check
 
 up:
 	docker compose up -d
@@ -22,3 +22,6 @@ eval:
 
 eval-full:
 	uv run python evals/run_rag.py --answer
+
+golden-check:
+	uv run python evals/check_golden.py

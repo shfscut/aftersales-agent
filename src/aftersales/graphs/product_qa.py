@@ -61,7 +61,7 @@ class QAContext:
     llm: Any  # BaseChatModel；测试里是假的
     tickets: TicketService
     thread_id: str
-    no_answer_threshold: float = 0.3
+    no_answer_threshold: float = 0.05
 
 
 def _last_question(state: QAState) -> str:

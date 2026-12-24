@@ -1,0 +1,157 @@
+# 耳机售后客服 Agent（LangGraph）设计
+
+## L0 问题与边界（已冻结 2026-12-24）
+
+**问题**：用一个可公开运行的完整项目，实践 LangGraph 下 Agent 的几个工程问题：检索质量、工具调用、人工审批、长期记忆、评测。
+
+**项目**：虚构耳机品牌的售后客服 Agent。数据（说明书、订单）全部自写并在 README 标明虚构，不用任何真实品牌的材料。
+
+**主场景**
+1. 产品问答（RAG）：Given 知识库有 3 款虚构耳机 PDF 说明书（含规格表）；When 用户问「X2 能游泳戴吗」；Then 回答防水等级并引用来源 chunk（页码），评测集该题 hit@5 = 1
+2. 多轮 + 工具：Given 订单 1001 已签收 20 天；When 用户说「左耳没声音」且没给订单号；Then 先追问订单号，再调查订单、查保修，判定在保并给排障步骤，state 槽位齐全
+3. 写操作人工确认：When 用户要求退货；Then 图在 `create_rma` 前 interrupt，人工同意后才写 rma 表；拒绝则不写
+4. 长期记忆：Given 上次会话说过「我用安卓」；When 新会话问蓝牙连接；Then 直接给安卓步骤，信息来自 Store
+5. 异常：When 知识库无答案或工具超时；Then 拒答并建转人工工单，不编造；无答案题拒答率 ≥ 90%
+
+**不做**：精美前端（只有 API + 一个静态页面，见 `ui-mockup.html`）、真实支付、多租户、微调、K8s（只 docker compose）。第一版不做语音：ASR / TTS 只定接口，第二版接 whisper / edge-tts。
+
+**成功标准**
+- 公开 GitHub 仓库，`docker compose up` 一键起；README 有架构图、演示 GIF
+- 评测表：golden dataset 上「基线 → 优化」的检索和回答指标，加 Agent 轨迹评测
+- 5 个场景全部做完；LLM 按意图路由到便宜 / 强模型，并记录每轮成本
+
+**备选方案**：A 售后客服 Agent（选定）/ B 通用文档问答（没有写操作，用不到审批）
+
+**关键假设**：模型 API 成本可接受
+
+| # | 决定 | 原因 | 什么情况下推翻 |
+|---|---|---|---|
+| D1 | 场景选虚构耳机售后客服 | 同时覆盖 RAG、工具调用、人工审批 | — |
+| D2 | 第一版只做文本加 LLM 路由，语音只定接口 | 语音链路调试耗时，对 Agent 深度帮助小 | 需要语音入口 |
+| D3 | 5 个场景全做，不砍内容 | 5 个场景各覆盖一类能力 | 进度明显落后时回到 L0 重排 |
+| D8 | UI 用 FastAPI 提供的单个静态页（客户 / 主管两个标签），不用 Chainlit（2026-12-24 改 L0） | Chainlit 自带数据层，和自己的 `/threads` 接口冲突；静态页直接展示 API 设计 | 需要富交互前端 |
+
+## L1 领域模型（已冻结 2026-12-24）
+
+| 实体 | 一行 = | 唯一键 / 幂等键 | 状态归属 |
+|---|---|---|---|
+| Thread 会话 | 一次客服对话（一个会话 = 一个售后问题） | `thread_id` | LangGraph checkpointer（槽位、消息） |
+| UserMemory 用户记忆 | 某用户的一条长期信息：结构化画像（系统、已购产品、偏好）+ 事实列表 | Store `(user_id, "profile")` + key | LangGraph Store，会话结束后由后台节点抽取写入 |
+| Chunk 文档块 | 说明书的一块 | `doc_id + chunk_idx`；内容 hash 保证重复导入不重复入库 | 导入脚本 |
+| Order 订单 | 一笔订单（模拟业务库） | `order_id` | 模拟业务服务 |
+| Approval 审批 | 一次待主管批准的写操作 | `approval_id`；幂等 `thread_id + interrupt_id`；每个 `order_id` 同时最多 1 条 pending 审批或 open 退货单（部分唯一索引） | Approval 自己 |
+| RMA 退货单 | 一次退货（审批通过后才创建） | 每个 `order_id` 同时最多一个进行中的退货单 | RMA 自己 |
+| Ticket 转人工工单 | 一次转人工 | `thread_id + reason` | Ticket 自己 |
+| GoldenCase / EvalRun | 一道评测题 / 一次评测结果 | `case_id` / `run_id + case_id` | 评测脚本 |
+
+关系：User 1—N Thread、User 1—N UserMemory；Thread 1—0..1 Approval（待审批中）、Thread 1—0..1 Ticket；Approval 通过 → 创建 1 条 RMA；Order 1—0..1 进行中的 RMA。订单、审批、退货单、工单放 Postgres `biz` schema，和 checkpointer、Store 共库。
+
+| # | 决定 | 原因 | 什么情况下推翻 |
+|---|---|---|---|
+| D4 | 退货由客服主管通过独立接口批准，会话 interrupt 后跨请求、跨人恢复 | 展示 checkpointer 持久化和 interrupt 恢复 | 演示环境无法提供主管角色 |
+| D5 | 审批单独建 Approval 实体，RMA 只在批准后创建 | 主管要列出待审批列表，只放在 checkpoint 里查不了；也保持 L0 场景 3「拒绝则不写 rma」 | 需要通用审批流平台 |
+| D6 | 长期记忆用结构化画像 + 事实列表，会话结束后抽取 | 场景 4 可断言字段；mem0 式自由抽取作为改进方向讲 | 画像字段覆盖不了主要偏好 |
+| D9 | 唯一约束按订单而不是按会话（2026-12-24 改 L1） | 一个用户可同时有多个会话，按会话限制挡不住重复退货 | — |
+| D7 | 不建跨会话的服务单 Case | 多一层状态机，对知识点没帮助 | 需要统计一个问题的多次往返 |
+
+## L2 生命周期（已冻结 2026-12-24）
+
+```mermaid
+stateDiagram-v2
+  [*] --> active: POST /threads
+  active --> waiting_approval: 图内 interrupt（create_rma 前）
+  waiting_approval --> active: worker resume（批准 / 拒绝 / 过期）
+  active --> handed_off: 建 Ticket
+  active --> deleted: 用户删除（同时删 checkpoint）
+  handed_off --> deleted: 用户删除
+```
+
+| 实体 | 状态 | 触发者 |
+|---|---|---|
+| Thread | active ⇄ waiting_approval；→ handed_off；→ deleted；不过期 | 用户 API；图内节点；worker |
+| Approval | pending → approved / rejected / expired | API 层在流里发现 interrupt 后创建（2026-12-24 改 L2，原为图内节点）；主管 API；定时任务（24h） |
+| RMA | open → closed | 批准后 worker 恢复的图内工具创建；模拟运营接口关闭 |
+| Ticket | open → resolved | 图内转人工节点（无答案、工具超时、审批过期）；模拟人工客服接口 |
+| UserMemory | 覆盖写 | 每轮回复后入队，worker 用便宜模型抽取 |
+
+规则：waiting_approval 时新消息不进图（409，页面锁输入），也不能删除；删除会话不删已抽取的记忆；每次状态转换写一条事件日志。
+
+| # | 决定 | 原因 | 什么情况下推翻 |
+|---|---|---|---|
+| D10 | 会话不过期，只能用户删除 | 和主流 chat 应用一致，状态最少 | 需要会话级统计结案 |
+| D11 | 记忆在每轮回复后后台抽取 | 会话不再关闭；场景 4 立即生效 | 抽取成本占比过高 → 改空闲 N 分钟抽取 |
+| D12 | 主管决定后由 Redis 队列 + worker 恢复图 | 用户不在线也能执行完 | — |
+| D13 | 审批 24h 过期，恢复会话并建工单 | 多一个可测试的异常出口 | — |
+| D14 | 等审批时拦截新消息，不在 interrupt 挂起时插入输入 | 守住「一个会话一个待审批」，避免未验证的 LangGraph 行为 | 用户强需求边等边问 |
+
+## L3 外部契约（已冻结 2026-12-24）
+
+**图结构**：router（便宜模型，结构化输出意图）→ `product_qa` RAG 子图（改写 → 混合检索 → rerank → 阈值闸门 → 带引用生成）/ `aftersales` create_agent（强模型 + MCP 工具 + `search_manual` + `HumanInTheLoopMiddleware`）/ `out_of_scope` 固定话术；每轮结束把记忆抽取任务入队。
+
+**MCP server（FastMCP，streamable HTTP，compose 独立服务）**
+
+| 工具 | 参数 | 审批 | 幂等 / 说明 |
+|---|---|---|---|
+| `query_order` | order_id | 否 | 同时返回该订单的待审批 / 进行中退货 |
+| `check_warranty` | order_id | 否 | |
+| `create_rma` | order_id, reason | 是 | 订单部分唯一索引；重复调用返回已有退货单 |
+| `create_ticket` | thread_id, reason, summary | 否 | `thread_id + reason` |
+
+`search_manual` 不进 MCP，用 LangChain retriever 在 Agent 进程内实现。
+
+**场景 3 时序**：agent 调 `create_rma` → HITL middleware interrupt → API 在流中见 `__interrupt__` → 写 Approval(pending)，SSE 发 `interrupt` → 主管 `POST /approvals/{id}/decision` → 入 Redis 队列 → worker 校验 Approval 与 checkpoint interrupt 仍在 → `Command(resume=…)` → MCP `create_rma` → 页面轮询拿到新消息。
+
+**HTTP API**：`POST/GET /threads`、`GET /threads/{id}/messages`、`POST /threads/{id}/messages`（SSE；审批中 409）、`DELETE /threads/{id}`（审批中 409）、`GET /approvals?status=`、`POST /approvals/{id}/decision`（非 pending 返回 409）。
+
+**SSE 事件**：`token`、`tool_start`、`tool_end`、`citation`、`interrupt{approval_id}`、`meta{model, route, tokens, cost, ms, trace_url}`、`error`、`done`。
+
+**模型与外部服务**（全部 OpenAI 兼容 `base_url` + `init_chat_model`，地址和 key 只在 `.env`）
+
+| 用途 | 本地 | 公开版 `.env.example` |
+|---|---|---|
+| 便宜：路由、问答、记忆抽取 | OpenAI 兼容网关 `deepseek-v4-flash` | DeepSeek 官方 |
+| 强：售后诊断 | OpenAI 兼容网关 `claude-sonnet-5-6` | 同名或 DeepSeek 替代 |
+| 评测裁判 | OpenAI 兼容网关 `gpt-5.4` | 任一非被测模型 |
+| embedding / rerank | 硅基流动免费 `bge-m3` / `bge-reranker-v2-m3` | 同 |
+| 追踪 | LangSmith（无 key 不开） | 同 |
+
+已验证（2026-12-24 spike）：OpenAI 兼容网关上两个对话模型的工具调用、流式、流式工具调用、token 用量都正常。
+
+| # | 决定 | 原因 | 什么情况下推翻 |
+|---|---|---|---|
+| D15 | 业务工具放独立 MCP server，审批 interrupt 留在图内 | 工具协议与 Agent 解耦 | — |
+| D16 | router + RAG 子图 + 售后 agent 两路 | 覆盖 StateGraph / 条件边 / 子图 / create_agent，问答走便宜模型 | 路由误判率过高 |
+| D17 | 用 `HumanInTheLoopMiddleware`，Approval 由 API 层写 | 节点恢复时会重跑，图外写入不需额外幂等 | middleware 拿不到所需审批信息 |
+| D18 | 无答案由代码阈值闸门判定，模型仍可主动说不知道 | 确定性闸门可用评测集调阈值 | rerank 分数区分度不够 |
+| D19 | embedding / rerank 用硅基流动免费版 | 本地与公开版一致，评测数字可复现 | 免费版限流卡住 → 换 `Pro/` |
+| D20 | 追踪用 LangSmith | 和 LangGraph 集成最直接 | — |
+
+## L4 异常与上线（已冻结 2026-12-24）
+
+**异常处理**
+- MCP 调用：超时 5s，重试 1 次（写操作有幂等保证）；仍失败 → 代码节点建工单 + 固定话术，不交给模型
+- 模型：强模型失败 `with_fallbacks` 降级到便宜模型，`meta` 事件标出降级
+- worker 恢复失败：arq 指数退避重试 3 次，仍失败 → 建工单
+- 审批 24h 未处理 → 定时任务置 expired → 恢复会话并建工单
+- 上下文：`SummarizationMiddleware`，约 6k token 触发，保留最近 10 条
+- 限流：每用户每分钟 20 次（Redis 计数）
+
+**数据与评测集**：LLM 生成 3 款虚构耳机说明书 Markdown → 渲染为带规格表的 PDF 入库；golden 约 60 题（可回答 40，含表格题、跨段落题；无答案 10；售后轨迹 10，检查工具顺序和审批停顿），Claude 起草、本人过目。
+
+**部署**：docker compose 5 个服务：api（含静态页）、worker、mcp-biz、postgres（pgvector）、redis；`make seed` 生成并导入数据。CI 只跑 pytest（假模型）；真实评测手动跑。
+
+**里程碑**（每个配一页 explain-html 讲解）
+
+| 里程碑 | 内容 | 场景 |
+|---|---|---|
+| M1 | 骨架、RAG、评测基线 | 1、5 |
+| M2 | 售后 agent + MCP | 2 |
+| M3 | 人工审批 + worker；完成后仓库转公开 | 3 |
+| M4 | 长期记忆 + 上下文摘要 | 4 |
+| M5 | 静态页、README、演示 GIF | — |
+
+| # | 决定 | 原因 | 什么情况下推翻 |
+|---|---|---|---|
+| D21 | 虚构说明书 + 自建 golden 约 60 题 | 数据可控，可埋表格 / 跨段落难点，许可无风险 | 评测区分度不够 → 加难题 |
+| D22 | 工具失败由代码兜底建工单 | 关键路径确定性，可写测试 | — |
+| D23 | 按 M1–M5 推进 | M1 就有评测数字，M3 核心亮点齐 | — |

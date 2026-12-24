@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>售后客服 Agent · 界面效果图</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --line: #e4e7ec; --text: #1d2939; --muted: #667085;
+    --brand: #2563eb; --brand-soft: #eff4ff; --warn: #b54708; --warn-soft: #fffaeb;
+    --ok: #067647; --ok-soft: #ecfdf3; --bad: #b42318; --bad-soft: #fef3f2;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; color: var(--text); background: var(--bg); height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 16px; padding: 0 20px; height: 52px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header .logo { font-weight: 600; }
+  header .logo small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .tabs { display: flex; gap: 4px; margin-left: 24px; }
+  .tab { padding: 6px 14px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+  .tab.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+  .tab .count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 12px; text-align: center; }
+  .user { margin-left: auto; color: var(--muted); font-size: 13px; }
+  main { flex: 1; display: flex; min-height: 0; }
+  .view { flex: 1; display: none; min-height: 0; }
+  .view.active { display: flex; }
+
+  /* 客户视图 */
+  aside { width: 260px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .new-btn { margin: 12px; padding: 9px; border: 1px dashed var(--brand); border-radius: 8px; background: var(--brand-soft); color: var(--brand); cursor: pointer; font-size: 14px; }
+  .thread-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
+  .thread { position: relative; padding: 9px 30px 9px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
+  .thread:hover { background: var(--bg); }
+  .thread.active { background: var(--brand-soft); }
+  .thread .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thread .sub { font-size: 12px; color: var(--muted); }
+  .thread .del { position: absolute; right: 8px; top: 12px; border: 0; background: none; color: var(--muted); cursor: pointer; display: none; font-size: 15px; }
+  .thread:hover .del { display: block; }
+  .badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; margin-left: 4px; }
+  .badge.wait { background: var(--warn-soft); color: var(--warn); }
+  .badge.hand { background: var(--bad-soft); color: var(--bad); }
+
+  .chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .chat-head { padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 10px; }
+  .chat-head .tid { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .messages { flex: 1; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .msg { max-width: 72%; }
+  .msg.user { align-self: flex-end; }
+  .bubble { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; }
+  .msg.user .bubble { background: var(--brand); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.ai .bubble { background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.system { align-self: center; max-width: 90%; }
+  .msg.system .bubble { background: var(--warn-soft); color: var(--warn); font-size: 13px; border-radius: 8px; }
+  .msg.system.ok .bubble { background: var(--ok-soft); color: var(--ok); }
+  .msg.system.bad .bubble { background: var(--bad-soft); color: var(--bad); }
+  .tools { margin-bottom: 6px; }
+  .tool { display: inline-flex; align-items: center; gap: 4px; font: 12px ui-monospace, Menlo, monospace; padding: 2px 8px; margin: 0 4px 4px 0; border-radius: 4px; background: #f2f4f7; color: #344054; cursor: pointer; }
+  .tool.err { background: var(--bad-soft); color: var(--bad); }
+  .tool-detail { display: none; font: 12px ui-monospace, Menlo, monospace; background: #101828; color: #d0d5dd; padding: 8px 10px; border-radius: 6px; margin-bottom: 6px; white-space: pre-wrap; }
+  .tool-detail.open { display: block; }
+  .cites { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .cite { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); }
+  .meta { margin-top: 4px; font-size: 11px; color: var(--muted); display: flex; gap: 10px; }
+  .meta .model.cheap { color: var(--ok); }
+  .meta .model.strong { color: #6941c6; }
+
+  .composer { padding: 14px 24px 18px; border-top: 1px solid var(--line); background: var(--panel); }
+  .banner { padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 13px; display: none; }
+  .banner.show { display: block; }
+  .input-row { display: flex; gap: 8px; }
+  .input-row textarea { flex: 1; resize: none; height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  .input-row textarea:disabled { background: var(--bg); }
+  .input-row button { padding: 0 20px; border: 0; border-radius: 8px; background: var(--brand); color: #fff; cursor: pointer; font-size: 14px; }
+  .input-row button:disabled { background: #98a2b3; cursor: not-allowed; }
+  .empty { margin: auto; text-align: center; color: var(--muted); }
+  .empty .chips { margin-top: 14px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .empty .chip { padding: 6px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); cursor: pointer; color: var(--text); }
+
+  /* 主管视图 */
+  .sup { flex: 1; padding: 24px 32px; overflow-y: auto; }
+  .sup h2 { margin: 0 0 4px; font-size: 18px; }
+  .sup .desc { color: var(--muted); margin-bottom: 18px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f9fafb; color: var(--muted); font-weight: 500; font-size: 13px; }
+  td code { font: 12px ui-monospace, Menlo, monospace; }
+  .st { padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+  .st.pending { background: var(--warn-soft); color: var(--warn); }
+  .st.approved { background: var(--ok-soft); color: var(--ok); }
+  .st.rejected { background: var(--bad-soft); color: var(--bad); }
+  .act button { padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; margin-right: 6px; }
+  .act .yes { border: 1px solid var(--ok); background: var(--ok); color: #fff; }
+  .act .no { border: 1px solid var(--line); background: #fff; color: var(--bad); }
+  .note { margin-top: 24px; padding: 12px 14px; border-radius: 8px; background: var(--panel); border: 1px dashed var(--line); color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Nimbo 售后助手<small>虚构品牌 · 演示项目</small></div>
+  <div class="tabs">
+    <div class="tab active" data-view="customer">客户</div>
+    <div class="tab" data-view="supervisor">主管审批 <span class="count" id="pendingCount">1</span></div>
+  </div>
+  <div class="user">当前用户：<b>u_1024</b>（演示用假登录）</div>
+</header>
+
+<main>
+  <section class="view active" id="customer">
+    <aside>
+      <button class="new-btn" id="newThread">＋ 新对话</button>
+      <div class="thread-list" id="threadList"></div>
+    </aside>
+    <div class="chat">
+      <div class="chat-head"><b id="chatTitle"></b><span class="tid" id="chatTid"></span></div>
+      <div class="messages" id="messages"></div>
+      <div class="composer">
+        <div class="banner" id="banner">退货申请正在等待主管审批，暂时不能在这个会话里继续提问。产品问题请点「新对话」。</div>
+        <div class="input-row">
+          <textarea id="input" placeholder="输入问题，回车发送"></textarea>
+          <button id="send">发送</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="supervisor">
+    <div class="sup">
+      <h2>待审批</h2>
+      <div class="desc">数据来自 <code>GET /approvals?status=pending</code>。批准或拒绝后，后台 worker 用 <code>Command(resume=…)</code> 恢复对应会话。</div>
+      <table>
+        <thead><tr><th>审批单</th><th>会话</th><th>操作</th><th>参数</th><th>Agent 给出的理由</th><th>状态</th><th></th></tr></thead>
+        <tbody id="approvalRows"></tbody>
+      </table>
+      <div class="note">效果图说明：所有数据都是写死的假数据，点击按钮只改页面状态，不调用后端。真实页面里，「客户」和「主管」是同一个静态页的两个标签，调用的接口见各处标注。</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const threads = [
+  {
+    id: "th_7f3a", title: "X2 能游泳戴吗", status: "active", updated: "今天 10:12",
+    messages: [
+      { role: "user", text: "X2 能游泳戴吗？" },
+      { role: "ai", text: "可以。X2 的防水等级是 IP68，可在 2 米水深内使用 2 小时。游泳时建议切换到「本地 MP3」模式，因为蓝牙信号在水下会中断。",
+        tools: [{ name: "search_manual", args: '{"query": "X2 防水 游泳", "k": 5}', result: "命中 5 条，rerank 后取 2 条：\nX2-manual.pdf#p12 (score 0.91)\nX2-manual.pdf#p18 (score 0.77)" }],
+        cites: ["X2 说明书 第 12 页", "X2 说明书 第 18 页"],
+        meta: { model: "cheap", name: "deepseek-chat", route: "产品问答", tokens: 1840, cost: "¥0.004", ms: 1900 } }
+    ]
+  },
+  {
+    id: "th_92bd", title: "左耳没声音", status: "active", updated: "今天 09:40",
+    messages: [
+      { role: "user", text: "我的耳机左耳没声音了" },
+      { role: "ai", text: "抱歉给你带来不便。请提供一下订单号，我帮你查一下保修情况。",
+        meta: { model: "strong", name: "claude-sonnet", route: "售后诊断", tokens: 2210, cost: "¥0.031", ms: 2400 } },
+      { role: "user", text: "订单 1001" },
+      { role: "ai", text: "查到了：订单 1001 是 X2，20 天前签收，在 1 年保修期内。\n\n你之前提到用的是安卓手机，可以先试试：\n1. 在「设置 → 蓝牙」里删除 X2 后重新配对\n2. 同时长按两侧按键 10 秒恢复出厂设置\n\n如果还是没声音，我可以帮你申请退货。",
+        tools: [
+          { name: "query_order", args: '{"order_id": "1001"}', result: '{"product": "X2", "signed_at": "2026-12-04", "rma": null, "pending_approval": null}' },
+          { name: "check_warranty", args: '{"order_id": "1001"}', result: '{"in_warranty": true, "expires": "2027-12-04"}' }
+        ],
+        cites: ["X2 说明书 第 23 页"],
+        memory: "读取记忆：device_os = android",
+        meta: { model: "strong", name: "claude-sonnet", route: "售后诊断", tokens: 3920, cost: "¥0.058", ms: 3800 } }
+    ]
+  },
+  {
+    id: "th_c041", title: "订单 1002 申请退货", status: "waiting_approval", updated: "昨天 21:05",
+    messages: [
+      { role: "user", text: "订单 1002 的 Pro 戴着不舒服，我想退货" },
+      { role: "ai", text: "订单 1002 在 7 天无理由退货期内。我已经提交了退货申请，需要客服主管审批，审批结果会显示在这里。",
+        tools: [
+          { name: "query_order", args: '{"order_id": "1002"}', result: '{"product": "Pro", "signed_at": "2026-12-20", "rma": null, "pending_approval": null}' },
+          { name: "create_rma", args: '{"order_id": "1002", "reason": "佩戴不适，7 天无理由"}', result: "interrupt：已创建审批单 ap_551，等待主管处理" }
+        ],
+        meta: { model: "strong", name: "claude-sonnet", route: "售后诊断", tokens: 2980, cost: "¥0.044", ms: 3100 } },
+      { role: "system", text: "⏸ 会话已暂停：等待主管审批（审批单 ap_551，24 小时内未处理会自动转人工）" }
+    ]
+  },
+  {
+    id: "th_0be8", title: "充电盒指示灯", status: "handed_off", updated: "12-21",
+    messages: [
+      { role: "user", text: "充电盒的灯一直红色闪烁是什么意思？" },
+      { role: "ai", text: "说明书里没有找到「红色持续闪烁」的说明，我不确定原因，不想给你错误的答案。已经帮你转人工客服，工单号 tk_208，客服会在 24 小时内联系你。",
+        tools: [
+          { name: "search_manual", args: '{"query": "充电盒 红灯 闪烁"}', result: "命中 3 条，最高分 0.42，低于阈值 0.6，判定为无答案" },
+          { name: "create_ticket", args: '{"reason": "no_answer"}', result: '{"ticket_id": "tk_208"}' }
+        ],
+        meta: { model: "cheap", name: "deepseek-chat", route: "产品问答", tokens: 1560, cost: "¥0.003", ms: 1700 } },
+      { role: "system", cls: "bad", text: "已转人工：工单 tk_208" }
+    ]
+  }
+];
+
+const approvals = [
+  { id: "ap_551", thread: "th_c041", action: "create_rma", args: "order_id=1002", reason: "签收 4 天，7 天无理由退货期内，用户反馈佩戴不适", status: "pending" },
+  { id: "ap_538", thread: "th_51aa", action: "create_rma", args: "order_id=0987", reason: "签收 8 个月，左耳无声，排障无效，在保修期内", status: "approved" }
+];
+
+let current = threads[0].id;
+let counter = 1;
+const $ = (id) => document.getElementById(id);
+
+function renderThreads() {
+  $("threadList").innerHTML = threads.map(t => `
+    <div class="thread ${t.id === current ? "active" : ""}" data-id="${t.id}">
+      <div class="title">${t.title}${t.status === "waiting_approval" ? '<span class="badge wait">审批中</span>' : ""}${t.status === "handed_off" ? '<span class="badge hand">已转人工</span>' : ""}</div>
+      <div class="sub">${t.updated}</div>
+      <button class="del" data-del="${t.id}" title="删除会话">✕</button>
+    </div>`).join("");
+}
+
+function renderMessages() {
+  const t = threads.find(x => x.id === current);
+  $("chatTitle").textContent = t ? t.title : "";
+  $("chatTid").textContent = t ? `thread_id = ${t.id}` : "";
+  const waiting = t && t.status === "waiting_approval";
+  $("banner").classList.toggle("show", !!waiting);
+  $("input").disabled = !!waiting;
+  $("send").disabled = !!waiting;
+  if (!t || t.messages.length === 0) {
+    $("messages").innerHTML = `<div class="empty"><div style="font-size:16px;color:var(--text)">有什么可以帮你？</div><div>新会话不带历史消息，只读取你的长期记忆</div>
+      <div class="chips"><span class="chip">X2 能游泳戴吗</span><span class="chip">左耳没声音</span><span class="chip">我想退货</span></div></div>`;
+    return;
+  }
+  $("messages").innerHTML = t.messages.map((m, i) => {
+    if (m.role === "user") return `<div class="msg user"><div class="bubble">${m.text}</div></div>`;
+    if (m.role === "system") return `<div class="msg system ${m.cls || ""}"><div class="bubble">${m.text}</div></div>`;
+    const tools = (m.tools || []).map((tl, j) => `<span class="tool ${tl.result.includes("超时") ? "err" : ""}" data-tool="${i}-${j}">🔧 ${tl.name}</span>`).join("");
+    const details = (m.tools || []).map((tl, j) => `<div class="tool-detail" id="td-${i}-${j}">→ ${tl.name}(${tl.args})\n← ${tl.result}</div>`).join("");
+    const mem = m.memory ? `<span class="tool">🧠 ${m.memory}</span>` : "";
+    const cites = m.cites ? `<div class="cites">${m.cites.map(c => `<span class="cite">📄 ${c}</span>`).join("")}</div>` : "";
+    const meta = m.meta ? `<div class="meta"><span class="model ${m.meta.model}">${m.meta.model === "cheap" ? "便宜模型" : "强模型"} · ${m.meta.name}</span><span>路由：${m.meta.route}</span><span>${m.meta.tokens} tokens</span><span>${m.meta.cost}</span><span>${(m.meta.ms / 1000).toFixed(1)}s</span><span style="color:var(--brand);cursor:pointer">trace ↗</span></div>` : "";
+    return `<div class="msg ai">${tools || mem ? `<div class="tools">${tools}${mem}</div>${details}` : ""}<div class="bubble">${m.text}</div>${cites}${meta}</div>`;
+  }).join("");
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+function renderApprovals() {
+  $("approvalRows").innerHTML = approvals.map(a => `
+    <tr>
+      <td><code>${a.id}</code></td><td><code>${a.thread}</code></td><td><code>${a.action}</code></td><td><code>${a.args}</code></td>
+      <td>${a.reason}</td>
+      <td><span class="st ${a.status}">${{ pending: "待审批", approved: "已批准", rejected: "已拒绝" }[a.status]}</span></td>
+      <td class="act">${a.status === "pending" ? `<button class="yes" data-ap="${a.id}" data-dec="approved">批准</button><button class="no" data-ap="${a.id}" data-dec="rejected">拒绝</button>` : ""}</td>
+    </tr>`).join("");
+  const n = approvals.filter(a => a.status === "pending").length;
+  $("pendingCount").textContent = n;
+  $("pendingCount").style.display = n ? "inline-block" : "none";
+}
+
+function render() { renderThreads(); renderMessages(); }
+
+$("threadList").addEventListener("click", e => {
+  const del = e.target.dataset.del;
+  if (del) {
+    const t = threads.find(x => x.id === del);
+    if (t.status === "waiting_approval") { t.messages.push({ role: "system", text: "审批中的会话不能删除（DELETE /threads/{id} 返回 409）" }); current = del; render(); return; }
+    threads.splice(threads.indexOf(t), 1);
+    if (current === del) current = threads[0] ? threads[0].id : null;
+    render(); return;
+  }
+  const item = e.target.closest(".thread");
+  if (item) { current = item.dataset.id; render(); }
+});
+
+$("newThread").addEventListener("click", () => {
+  const id = "th_new" + counter++;
+  threads.unshift({ id, title: "新对话", status: "active", updated: "刚刚", messages: [] });
+  current = id; render();
+});
+
+$("messages").addEventListener("click", e => {
+  const key = e.target.closest(".tool")?.dataset.tool;
+  if (key) $("td-" + key).classList.toggle("open");
+  const chip = e.target.closest(".chip");
+  if (chip) { $("input").value = chip.textContent; send(); }
+});
+
+function send() {
+  const text = $("input").value.trim();
+  const t = threads.find(x => x.id === current);
+  if (!text || !t) return;
+  if (t.messages.length === 0) t.title = text.slice(0, 16);
+  t.messages.push({ role: "user", text });
+  const reply = { role: "ai", text: "", meta: { model: "cheap", name: "deepseek-chat", route: "产品问答", tokens: 1200, cost: "¥0.003", ms: 1500 } };
+  t.messages.push(reply);
+  t.updated = "刚刚";
+  $("input").value = "";
+  render();
+  const full = "（效果图：这里会通过 SSE 流式显示 Agent 的回答，工具调用会先以标签形式出现。）";
+  let i = 0;
+  const timer = setInterval(() => {
+    reply.text = full.slice(0, ++i);
+    renderMessages();
+    if (i >= full.length) clearInterval(timer);
+  }, 25);
+}
+$("send").addEventListener("click", send);
+$("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+
+$("approvalRows").addEventListener("click", e => {
+  const id = e.target.dataset.ap;
+  if (!id) return;
+  const a = approvals.find(x => x.id === id);
+  a.status = e.target.dataset.dec;
+  const t = threads.find(x => x.id === a.thread);
+  if (t) {
+    t.status = "active"; t.updated = "刚刚";
+    if (a.status === "approved") {
+      t.messages.push({ role: "system", cls: "ok", text: "▶ 主管已批准，会话恢复" });
+      t.messages.push({ role: "ai", text: "你的退货申请已通过，退货单号 rma_77。请在 7 天内把耳机寄回，寄回地址已发到你的手机。",
+        tools: [{ name: "create_rma", args: '{"order_id": "1002"}', result: '{"rma_id": "rma_77", "status": "open"}' }],
+        meta: { model: "cheap", name: "deepseek-chat", route: "审批恢复", tokens: 900, cost: "¥0.002", ms: 1200 } });
+    } else {
+      t.messages.push({ role: "system", cls: "bad", text: "▶ 主管已拒绝，会话恢复" });
+      t.messages.push({ role: "ai", text: "抱歉，你的退货申请没有通过审批。如果有疑问，我可以帮你转人工客服。",
+        meta: { model: "cheap", name: "deepseek-chat", route: "审批恢复", tokens: 700, cost: "¥0.001", ms: 1000 } });
+    }
+  }
+  renderApprovals(); render();
+});
+
+document.querySelectorAll(".tab").forEach(tab => tab.addEventListener("click", () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === tab));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === tab.dataset.view));
+}));
+
+render(); renderApprovals();
+</script>
+</body>
+</html>

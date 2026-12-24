@@ -1,6 +1,6 @@
 """PDF → 带页码和章节的 chunk。
 
-做法：pymupdf4llm 按页转 Markdown（表格转成 Markdown 表格）→ 去页眉页脚 →
+做法：ManualPDFLoader（PyMuPDF）按页转 Markdown（表格转成 Markdown 表格）→
 按标题切成章节 → 章节太长再用 RecursiveCharacterTextSplitter 切 → 每个 chunk 记下起始页码。
 """
 
@@ -10,14 +10,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import pymupdf4llm
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-_FOOTER = re.compile(r"^-\s*\d+\s*-$")
-_CJK = r"[\u4e00-\u9fff，。；：、「」（）]"
-_GAP = re.compile(rf"(?<={_CJK}) (?={_CJK})")
-_ORPHAN = re.compile(r"^[A-Za-z0-9.%-]{1,8}$")
+from aftersales.rag.loader import ManualPDFLoader
+
 _HEADING = re.compile(r"^(#{1,3})\s+(.*)$")
 _ID_NS = uuid.UUID("6d1b2f0e-5d0a-4a7b-9b39-6f0c3f6c1a11")
 
@@ -28,40 +25,14 @@ class Line:
     page: int
 
 
-def repair_lines(lines: list[Line]) -> list[Line]:
-    """修两类 pymupdf4llm 版面模式的解析问题：
-
-    1. 表格单元格内换行变成 `<br>`：直接去掉。
-    2. 段落换行处的英文 / 数字词被挪到段落后面单独成行（「切换到 模式。」+「MP3」）：
-       中文与中文之间本不该有空格，找到唯一的「中文 空格 中文」位置把孤立的词放回去。
-    """
-    out: list[Line] = []
-    for ln in lines:
-        t = ln.text.replace("<br>", "")
-        if out and _ORPHAN.match(t) and len(_GAP.findall(out[-1].text)) == 1:
-            out[-1] = Line(_GAP.sub(f" {t} ", out[-1].text), out[-1].page)
-            continue
-        out.append(Line(t, ln.page))
-    return out
-
-
 def load_pdf_lines(path: Path) -> tuple[str, list[Line]]:
-    """返回（文档标题, 按行展开的正文，每行带页码），已去掉页眉页脚。"""
-    pages = pymupdf4llm.to_markdown(str(path), page_chunks=True, show_progress=False)
-    title = ""
-    lines: list[Line] = []
-    for p in pages:
-        page_no = p["metadata"]["page_number"]
-        for raw in p["text"].splitlines():
-            t = raw.strip()
-            if not t or _FOOTER.match(t):
-                continue
+    """返回（文档标题, 按行展开的正文，每行带页码）。"""
+    title, lines = "", []
+    for page in ManualPDFLoader(path).lazy_load():
+        for t in page.page_content.splitlines():
             if not title and t.startswith("# "):
                 title = t[2:].strip()
-            elif title and t == title:  # 第 2 页起的页眉
-                continue
-            lines.append(Line(t, page_no))
-    lines = repair_lines(lines)
+            lines.append(Line(t, page.metadata["page"]))
     return title, lines
 
 

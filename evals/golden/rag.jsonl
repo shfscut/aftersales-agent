@@ -1,0 +1,57 @@
+{"id": "rag-01", "type": "fact-table", "question": "X1 有多重？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["26 克"]}], "reference": "26 克。"}
+{"id": "rag-02", "type": "fact-table", "question": "X1 听歌能撑多久？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["音乐续航", "8 小时"]}], "reference": "音乐续航 8 小时。"}
+{"id": "rag-03", "type": "fact-table", "question": "X1 充电十分钟能听多久？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["充电 10 分钟"]}], "reference": "充电 10 分钟可以听歌 1.5 小时。"}
+{"id": "rag-04", "type": "fact", "question": "X1 能同时连手机和电脑吗？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["2 台设备"]}], "reference": "可以，支持同时连接 2 台设备。"}
+{"id": "rag-05", "type": "fact", "question": "下雨天跑步能戴 X1 吗？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["IP55"]}], "reference": "可以，X1 是 IP55，防汗防雨水溅射。"}
+{"id": "rag-06", "type": "fact", "question": "X1 怎么恢复出厂设置？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["8 秒"]}], "reference": "关机状态下同时长按音量加键和多功能键 8 秒，直到红蓝交替快速闪烁 3 次。"}
+{"id": "rag-07", "type": "fact-table", "question": "X1 怎么切到下一首歌？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["下一首"]}], "reference": "播放时长按音量加键 2 秒。"}
+{"id": "rag-08", "type": "fact-table", "question": "X1 红灯每两秒闪一下是什么意思？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["电量低于 20%"]}], "reference": "电量低于 20%。"}
+{"id": "rag-09", "type": "fact", "question": "戴眼镜的话 X1 怎么戴？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["眼镜"]}], "reference": "先戴耳机再戴眼镜，两者耳挂可以叠放。"}
+{"id": "rag-10", "type": "fact", "question": "X1 应该用什么充电头？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["5V 1A"]}], "reference": "5V 1A 的充电器，不建议用输出超过 5V 的快充头。"}
+{"id": "rag-11", "type": "fact-table", "question": "用 X1 打电话对方听不清怎么办？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["麦克风开孔"]}], "reference": "确认麦克风开孔没有被头发或衣领挡住，嘈杂环境靠近嘴部说话。"}
+{"id": "rag-12", "type": "fact", "question": "X2 能游泳戴吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["IP68"]}], "reference": "可以，X2 是 IP68，2 米水深内可持续使用 2 小时。"}
+{"id": "rag-13", "type": "fact-table", "question": "X2 能存多少首歌？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["8000"]}], "reference": "32GB，约 8000 首 MP3。"}
+{"id": "rag-14", "type": "fact", "question": "游泳的时候 X2 的蓝牙能用吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["衰减"]}], "reference": "不能，水中蓝牙会中断，要切换到 MP3 模式。"}
+{"id": "rag-15", "type": "fact-table", "question": "X2 怎么切换到 MP3 模式？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["音量加键和音量减键 3 秒"]}], "reference": "开机状态下同时长按音量加键和音量减键 3 秒。"}
+{"id": "rag-16", "type": "fact-table", "question": "X2 支持 FLAC 格式吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["FLAC"]}], "reference": "支持。"}
+{"id": "rag-17", "type": "fact", "question": "X2 能在温泉里用吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["温泉"]}], "reference": "不能，热水、温泉、桑拿会损坏密封结构。"}
+{"id": "rag-18", "type": "fact", "question": "在海里游完泳，X2 要怎么处理？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["清水冲洗"]}], "reference": "用清水冲洗耳机，再用干布擦干。"}
+{"id": "rag-19", "type": "fact", "question": "用 iPhone 怎么往 X2 里传歌？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["需要先把音乐传到电脑"]}], "reference": "要先把音乐传到电脑，再通过 U 盘方式导入耳机。"}
+{"id": "rag-20", "type": "fact", "question": "X2 恢复出厂设置会把歌删掉吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["不会删除"]}], "reference": "不会，只清除蓝牙配对记录。"}
+{"id": "rag-21", "type": "fact-table", "question": "X2 充电时提示请擦干充电口，怎么办？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["请擦干充电口"]}], "reference": "用干布擦干充电触点，等 10 分钟后再充电。"}
+{"id": "rag-22", "type": "fact", "question": "X2 能同时连两台手机吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["多点连接"]}], "reference": "不能，X2 不支持多点连接。"}
+{"id": "rag-23", "type": "fact-table", "question": "X2 绿灯慢闪是什么意思？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["绿灯慢闪", "MP3 模式"]}], "reference": "处于 MP3 模式。"}
+{"id": "rag-24", "type": "fact", "question": "戴泳帽的话 X2 怎么戴？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["泳帽"]}], "reference": "先戴泳帽，再把耳机戴在泳帽外面。"}
+{"id": "rag-25", "type": "fact-table", "question": "X2 的 MP3 模式怎么设置单曲循环？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["单曲循环"]}], "reference": "双击多功能键切换循环方式。"}
+{"id": "rag-26", "type": "fact-table", "question": "Pro 加上充电盒一共能用多久？", "evidence": [{"doc": "nimbo-pro", "kw": ["30 小时"]}], "reference": "总续航 30 小时。"}
+{"id": "rag-27", "type": "fact-table", "question": "Pro 支持无线充电吗？", "evidence": [{"doc": "nimbo-pro", "kw": ["Qi"]}], "reference": "支持 Qi 无线充电。"}
+{"id": "rag-28", "type": "fact", "question": "Pro 怎么调音效？", "evidence": [{"doc": "nimbo-pro", "kw": ["EQ"]}], "reference": "在 Nimbo Link App 里自定义 EQ，有人声、低音增强、播客三种预设。"}
+{"id": "rag-29", "type": "fact-table", "question": "Pro 只有一边耳机有声音怎么办？", "evidence": [{"doc": "nimbo-pro", "kw": ["只有一侧耳机有声音"]}], "reference": "放回充电盒盖上 10 秒再取出；还不行就恢复出厂设置。"}
+{"id": "rag-30", "type": "fact-table", "question": "Pro 充电盒黄灯一直闪是什么意思？", "evidence": [{"doc": "nimbo-pro", "kw": ["黄灯闪烁"]}], "reference": "充电盒电量低于 20%，需要尽快充电。"}
+{"id": "rag-31", "type": "fact", "question": "Pro 怎么恢复出厂设置？", "evidence": [{"doc": "nimbo-pro", "kw": ["15 秒"]}], "reference": "耳机放入充电盒、开盖，长按背面功能键 15 秒直到白灯快闪 3 次。"}
+{"id": "rag-32", "type": "fact", "question": "Pro 耳机丢了怎么找？", "evidence": [{"doc": "nimbo-pro", "kw": ["查找耳机"]}], "reference": "用 Nimbo Link App 的查找耳机功能让耳机播放提示音。"}
+{"id": "rag-33", "type": "fact", "question": "Pro 开了 LE Audio 还能连两台设备吗？", "evidence": [{"doc": "nimbo-pro", "kw": ["LE Audio 模式下不支持多点连接"]}], "reference": "不能，LE Audio 模式下不支持多点连接。"}
+{"id": "rag-34", "type": "fact-table", "question": "Pro 来电话了怎么拒接？", "evidence": [{"doc": "nimbo-pro", "kw": ["拒接来电"]}], "reference": "长按任意一侧耳机 2 秒。"}
+{"id": "rag-35", "type": "fact", "question": "Pro 升级固件要注意什么？", "evidence": [{"doc": "nimbo-pro", "kw": ["不超过 1 米"]}], "reference": "耳机放在充电盒里开盖，手机距离不超过 1 米，约 10 分钟。"}
+{"id": "rag-36", "type": "fact-table", "question": "Pro 单只耳机多重？", "evidence": [{"doc": "nimbo-pro", "kw": ["5.8 克"]}], "reference": "5.8 克。"}
+{"id": "rag-37", "type": "policy", "question": "买了 5 天不想要了，能退吗？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["7 天内"]}], "reference": "可以，签收 7 天内可无理由退货，需包装配件齐全。"}
+{"id": "rag-38", "type": "policy", "question": "无理由退货的运费谁出？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["买家承担"]}], "reference": "买家承担。"}
+{"id": "rag-39", "type": "policy-table", "question": "充电线坏了保修多久？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["6 个月"]}], "reference": "配件保修 6 个月。"}
+{"id": "rag-40", "type": "policy", "question": "X1 游泳进水坏了还保修吗？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["浸水或游泳使用导致的损坏不保修"]}], "reference": "不保修。"}
+{"id": "rag-41", "type": "policy", "question": "退款多久能到账？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["原路退回"]}], "reference": "收到商品检测通过后 3 个工作日内原路退回。"}
+{"id": "rag-42", "type": "policy", "question": "退货审核通过以后，多久之内要寄回？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["7 天内寄回"]}], "reference": "7 天内寄回，超时申请自动关闭。"}
+{"id": "rag-43", "type": "policy", "question": "电池不耐用了能免费换吗？", "evidence": [{"doc": "nimbo-service-policy", "kw": ["60%"]}], "reference": "保修期 1 年内续航低于标称的 60% 可免费更换。"}
+{"id": "rag-44", "type": "multi", "question": "游泳的时候能用 X2 听我自己存的歌吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["IP68"]}, {"doc": "nimbo-swim-x2", "kw": ["MP3 模式"]}], "reference": "可以，X2 是 IP68，游泳时切换到 MP3 模式播放耳机里存的歌。"}
+{"id": "rag-45", "type": "multi", "question": "X1 和 X2 哪个更轻？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["26 克"]}, {"doc": "nimbo-swim-x2", "kw": ["29 克"]}], "reference": "X1 更轻：X1 26 克，X2 29 克。"}
+{"id": "rag-46", "type": "multi", "question": "X2 在海里游泳进水坏了，保修吗？", "evidence": [{"doc": "nimbo-swim-x2", "kw": ["进水导致的损坏"]}, {"doc": "nimbo-service-policy", "kw": ["Nimbo Swim X2"]}], "reference": "保修，海水游泳在 X2 的使用范围内；热水、桑拿、潜水进水不保修。"}
+{"id": "rag-47", "type": "multi", "question": "Nimbo 哪几款耳机能连两台设备？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["2 台设备"]}, {"doc": "nimbo-pro", "kw": ["2 台设备"]}], "reference": "X1 和 Pro 支持，X2 不支持。"}
+{"id": "rag-48", "type": "no_answer", "question": "Pro 充电盒红灯一直闪是什么意思？", "evidence": [], "reference": ""}
+{"id": "rag-49", "type": "no_answer", "question": "X1 的发声单元尺寸是多少？", "evidence": [], "reference": ""}
+{"id": "rag-50", "type": "no_answer", "question": "X2 卖多少钱？", "evidence": [], "reference": ""}
+{"id": "rag-51", "type": "no_answer", "question": "Pro 能连 PS5 玩游戏吗？", "evidence": [], "reference": ""}
+{"id": "rag-52", "type": "no_answer", "question": "Nimbo 有线下门店吗？", "evidence": [], "reference": ""}
+{"id": "rag-53", "type": "no_answer", "question": "X1 的电池是多少毫安时？", "evidence": [], "reference": ""}
+{"id": "rag-54", "type": "no_answer", "question": "X2 能用 Nimbo Link App 调 EQ 吗？", "evidence": [], "reference": ""}
+{"id": "rag-55", "type": "no_answer", "question": "以旧换新怎么参加？", "evidence": [], "reference": ""}
+{"id": "rag-56", "type": "no_answer", "question": "Pro 的蓝牙延迟是多少毫秒？", "evidence": [], "reference": ""}
+{"id": "rag-57", "type": "no_answer", "question": "怎么开发票？", "evidence": [], "reference": ""}

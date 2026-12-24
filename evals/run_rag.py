@@ -1,0 +1,184 @@
+"""RAG 离线评测。
+
+    uv run python evals/run_rag.py                      # 只评检索：4 种检索方式 × 有无章节前缀
+    uv run python evals/run_rag.py --answer             # 再加端到端：跑产品问答子图 + 裁判模型打分
+
+检索指标（只算可回答题）：
+    hit@k   ：每组 evidence 都在前 k 个 chunk 里找到（跨章节题要求所有组都命中）
+    MRR     ：第一个命中 chunk 名次的倒数，取平均
+端到端指标：
+    正确率（裁判判 correct）、部分正确、误拒率（可回答却拒答）、无答案题拒答率、引用命中率、token 用量
+另外记下每题 rerank 最高分，用来定无答案阈值。
+"""
+
+import argparse
+import json
+import statistics
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+from langchain_core.callbacks import get_usage_metadata_callback
+from langchain_core.messages import HumanMessage
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from aftersales.biz.tickets import InMemoryTicketService  # noqa: E402
+from aftersales.config import get_settings  # noqa: E402
+from aftersales.graphs.product_qa import QAContext, build_product_qa_graph  # noqa: E402
+from aftersales.llm import get_chat_model  # noqa: E402
+from aftersales.rag.retrievers import build_retriever  # noqa: E402
+
+GOLDEN = ROOT / "evals/golden/rag.jsonl"
+RESULTS = ROOT / "evals/results"
+
+
+def load_cases(limit: int | None = None) -> list[dict]:
+    cases = [json.loads(l) for l in GOLDEN.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return cases[:limit] if limit else cases
+
+
+def matches(doc, group: dict) -> bool:
+    return doc.metadata["doc_id"] == group["doc"] and all(k in doc.page_content for k in group["kw"])
+
+
+def retrieval_metrics(docs, evidence, k: int) -> tuple[bool, float]:
+    top = docs[:k]
+    hit = all(any(matches(d, g) for d in top) for g in evidence)
+    rr = 0.0
+    for rank, d in enumerate(docs, start=1):
+        if any(matches(d, g) for g in evidence):
+            rr = 1.0 / rank
+            break
+    return hit, rr
+
+
+def eval_retrieval(cases, modes, tables) -> list[dict]:
+    rows = []
+    answerable = [c for c in cases if c["evidence"]]
+    for table in tables:
+        for mode in modes:
+            retriever = build_retriever(mode, table)
+            hits = {1: 0, 4: 0, 10: 0}
+            rrs, misses, latency = [], [], []
+            for c in answerable:
+                t = time.perf_counter()
+                docs = retriever.invoke(c["question"])
+                latency.append(time.perf_counter() - t)
+                for k in hits:
+                    hits[k] += retrieval_metrics(docs, c["evidence"], k)[0]
+                rrs.append(retrieval_metrics(docs, c["evidence"], 10)[1])
+                if not retrieval_metrics(docs, c["evidence"], 4)[0]:
+                    misses.append(c["id"])
+            n = len(answerable)
+            row = {
+                "table": table, "mode": mode, "n": n,
+                "hit@1": hits[1] / n, "hit@4": hits[4] / n, "hit@10": hits[10] / n,
+                "mrr": statistics.mean(rrs), "p50_ms": statistics.median(latency) * 1000, "miss@4": misses,
+            }
+            rows.append(row)
+            print(f"{table:20s} {mode:14s} hit@1={row['hit@1']:.2f} hit@4={row['hit@4']:.2f} hit@10={row['hit@10']:.2f} mrr={row['mrr']:.3f}")
+    return rows
+
+
+class Verdict(BaseModel):
+    verdict: str = Field(description="correct / partial / wrong")
+    reason: str
+
+
+JUDGE_PROMPT = """你是评测员。判断「待评回答」相对「参考答案」是否正确。
+- correct：包含参考答案的关键事实，没有与之矛盾的内容
+- partial：只答对一部分，或缺少关键条件
+- wrong：事实错误、答非所问，或拒绝回答
+问题：{q}
+参考答案：{ref}
+待评回答：{ans}"""
+
+
+def eval_answers(cases, table: str) -> dict:
+    s = get_settings()
+    retriever = build_retriever("hybrid_rerank", table)
+    cheap = get_chat_model("cheap")
+    judge = get_chat_model("judge").with_structured_output(Verdict)
+    graph = build_product_qa_graph()
+    details = []
+    with get_usage_metadata_callback() as usage:
+        for c in cases:
+            tickets = InMemoryTicketService()
+            ctx = QAContext(retriever=retriever, llm=cheap, tickets=tickets, thread_id=c["id"], no_answer_threshold=s.no_answer_threshold)
+            t = time.perf_counter()
+            out = graph.invoke({"messages": [HumanMessage(c["question"])]}, context=ctx)
+            elapsed = time.perf_counter() - t
+            scores = [d.metadata.get("rerank_score", 0) for d in out.get("docs", [])]
+            row = {
+                "id": c["id"], "type": c["type"], "question": c["question"], "outcome": out["outcome"],
+                "answer": out["messages"][-1].content, "top_score": max(scores, default=0.0), "seconds": round(elapsed, 2),
+            }
+            if c["evidence"]:
+                cited_ids = {x["chunk_id"] for x in out.get("citations", [])}
+                cited = [d for d in out.get("docs", []) if d.id in cited_ids]
+                row["citation_hit"] = any(matches(d, g) for d in cited for g in c["evidence"])
+                if out["outcome"] == "answered":
+                    v = judge.invoke(JUDGE_PROMPT.format(q=c["question"], ref=c["reference"], ans=row["answer"]))
+                    row["verdict"], row["judge_reason"] = v.verdict, v.reason
+                else:
+                    row["verdict"] = "refused"
+            details.append(row)
+            print(f"{c['id']} {row['outcome']:9s} {row.get('verdict', '-'):8s} top={row['top_score']:.2f} {c['question']}")
+
+    ans = [d for d in details if d["type"] != "no_answer"]
+    noans = [d for d in details if d["type"] == "no_answer"]
+    summary = {
+        "table": table,
+        "threshold": s.no_answer_threshold,
+        "accuracy": sum(d["verdict"] == "correct" for d in ans) / len(ans),
+        "partial": sum(d["verdict"] == "partial" for d in ans) / len(ans),
+        "false_refusal": sum(d["verdict"] == "refused" for d in ans) / len(ans),
+        "citation_hit": sum(d["citation_hit"] for d in ans) / len(ans),
+        "no_answer_refusal": sum(d["outcome"] == "no_answer" for d in noans) / max(len(noans), 1),
+        "p50_seconds": statistics.median(d["seconds"] for d in details),
+        "usage": {m: dict(u) for m, u in usage.usage_metadata.items()},
+        "top_score_answerable": sorted(round(d["top_score"], 3) for d in ans),
+        "top_score_no_answer": sorted(round(d["top_score"], 3) for d in noans),
+    }
+    return {"summary": summary, "details": details}
+
+
+def to_markdown(retrieval, answers) -> str:
+    out = ["## 检索", "", "| 表 | 方式 | hit@1 | hit@4 | hit@10 | MRR | p50 ms | hit@4 未命中 |", "|---|---|---|---|---|---|---|---|"]
+    for r in retrieval:
+        out.append(f"| {r['table']} | {r['mode']} | {r['hit@1']:.2f} | {r['hit@4']:.2f} | {r['hit@10']:.2f} | {r['mrr']:.3f} | {r['p50_ms']:.0f} | {', '.join(r['miss@4'])} |")
+    if answers:
+        s = answers["summary"]
+        out += ["", "## 端到端（hybrid_rerank）", "",
+                "| 正确率 | 部分正确 | 误拒率 | 引用命中 | 无答案拒答率 | 阈值 | p50 秒 |", "|---|---|---|---|---|---|---|",
+                f"| {s['accuracy']:.2f} | {s['partial']:.2f} | {s['false_refusal']:.2f} | {s['citation_hit']:.2f} | {s['no_answer_refusal']:.2f} | {s['threshold']} | {s['p50_seconds']:.1f} |",
+                "", f"rerank 最高分（可回答）：{s['top_score_answerable']}", "", f"rerank 最高分（无答案）：{s['top_score_no_answer']}"]
+    return "\n".join(out) + "\n"
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--modes", default="vector,bm25,hybrid,hybrid_rerank")
+    ap.add_argument("--tables", default="manual_chunks_raw,manual_chunks")
+    ap.add_argument("--answer", action="store_true", help="加跑端到端（用 tables 里最后一张表）")
+    ap.add_argument("--skip-retrieval", action="store_true")
+    ap.add_argument("--limit", type=int)
+    ap.add_argument("--tag", default="")
+    args = ap.parse_args()
+
+    cases = load_cases(args.limit)
+    tables = args.tables.split(",")
+    retrieval = [] if args.skip_retrieval else eval_retrieval(cases, args.modes.split(","), tables)
+    answers = eval_answers(cases, tables[-1]) if args.answer else None
+
+    RESULTS.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{args.tag}" if args.tag else "")
+    (RESULTS / f"{stamp}.json").write_text(json.dumps({"retrieval": retrieval, "answers": answers}, ensure_ascii=False, indent=2))
+    md = to_markdown(retrieval, answers)
+    (RESULTS / f"{stamp}.md").write_text(md)
+    print("\n" + md)
+    print(f"saved evals/results/{stamp}.json")

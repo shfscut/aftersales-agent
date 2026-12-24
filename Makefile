@@ -1,0 +1,24 @@
+.PHONY: up test test-real pdf ingest eval eval-full
+
+up:
+	docker compose up -d
+
+test:
+	uv run pytest -q
+
+test-real:
+	uv run pytest -q -m real
+
+pdf:
+	uv run python scripts/render_manuals.py
+	uv run python evals/golden/rag.py
+
+ingest:
+	uv run python -m aftersales.rag.ingest
+	uv run python -m aftersales.rag.ingest --raw
+
+eval:
+	uv run python evals/run_rag.py
+
+eval-full:
+	uv run python evals/run_rag.py --answer

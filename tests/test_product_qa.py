@@ -1,5 +1,7 @@
 """L0 场景 1、5（无答案部分）的验收测试。模型和检索都用假的，只测图的逻辑。"""
 
+import asyncio
+
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.retrievers import BaseRetriever
@@ -49,7 +51,7 @@ def run(llm, docs, messages, thread_id="th_1"):
     tickets = InMemoryTicketService()
     retriever = FakeRetriever(docs=docs)
     ctx = QAContext(retriever=retriever, llm=llm, tickets=tickets, thread_id=thread_id, no_answer_threshold=0.3)
-    out = build_product_qa_graph().invoke({"messages": messages}, context=ctx)
+    out = asyncio.run(build_product_qa_graph().ainvoke({"messages": messages}, context=ctx))
     return out, tickets, retriever
 
 
@@ -96,8 +98,8 @@ def test_s5_llm_says_unanswerable_creates_ticket():
 
 def test_s5_ticket_is_idempotent_per_thread_and_reason():
     tickets = InMemoryTicketService()
-    a = tickets.create("th_1", "no_answer", "q1")
-    b = tickets.create("th_1", "no_answer", "q2")
+    a = asyncio.run(tickets.create("th_1", "no_answer", "q1"))
+    b = asyncio.run(tickets.create("th_1", "no_answer", "q2"))
     assert a == b and len(tickets.tickets) == 1
 
 

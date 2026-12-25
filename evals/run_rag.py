@@ -12,6 +12,7 @@
 """
 
 import argparse
+import asyncio
 import json
 import statistics
 import sys
@@ -110,7 +111,7 @@ def eval_answers(cases, table: str) -> dict:
             tickets = InMemoryTicketService()
             ctx = QAContext(retriever=retriever, llm=cheap, tickets=tickets, thread_id=c["id"], no_answer_threshold=s.no_answer_threshold)
             t = time.perf_counter()
-            out = graph.invoke({"messages": [HumanMessage(c["question"])]}, context=ctx)
+            out = asyncio.run(graph.ainvoke({"messages": [HumanMessage(c["question"])]}, context=ctx))
             elapsed = time.perf_counter() - t
             scores = [d.metadata.get("rerank_score", 0) for d in out.get("docs", [])]
             row = {

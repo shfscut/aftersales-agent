@@ -5,7 +5,7 @@
                                               └─(不可回答)────→ no_answer → END
 
 依赖（检索器、模型、工单服务）通过 LangGraph 的 context_schema 在调用时注入，
-图本身不持有任何外部连接，测试时直接换成假的。
+图本身不持有任何外部连接，测试时直接换成假的。no_answer 节点是异步的（工单走 MCP），整图用 ainvoke 调用。
 """
 
 from dataclasses import dataclass
@@ -24,6 +24,7 @@ from aftersales.biz.tickets import TicketService
 MAX_PARSE_ATTEMPTS = 2
 
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
+NO_ANSWER_TEXT_NO_TICKET = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。转人工系统暂时不可用，请稍后再试或拨打客服热线。"
 
 REWRITE_PROMPT = """把用户最后一个问题改写成一个独立、完整的检索问题：补全指代的产品名和上下文，只输出改写后的问题。"""
 
@@ -113,11 +114,12 @@ def after_generate(state: QAState) -> Literal["no_answer", "__end__"]:
     return "no_answer" if state.get("outcome") == "no_answer" else END
 
 
-def no_answer(state: QAState, runtime: Runtime[QAContext]) -> dict:
+async def no_answer(state: QAState, runtime: Runtime[QAContext]) -> dict:
     ctx = runtime.context
-    ticket_id = ctx.tickets.create(ctx.thread_id, "no_answer", _last_question(state))
+    ticket_id = await ctx.tickets.create(ctx.thread_id, "no_answer", _last_question(state))
+    text = NO_ANSWER_TEXT.format(ticket_id=ticket_id) if ticket_id else NO_ANSWER_TEXT_NO_TICKET
     return {
-        "messages": [AIMessage(NO_ANSWER_TEXT.format(ticket_id=ticket_id))],
+        "messages": [AIMessage(text)],
         "citations": [],
         "outcome": "no_answer",
         "ticket_id": ticket_id,

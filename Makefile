@@ -1,4 +1,4 @@
-.PHONY: up test test-real pdf ingest eval eval-full golden-check
+.PHONY: up test test-real pdf ingest eval eval-full golden-check seed-biz mcp eval-agent
 
 up:
 	docker compose up -d
@@ -25,3 +25,12 @@ eval-full:
 
 golden-check:
 	uv run python evals/check_golden.py
+
+seed-biz:
+	uv run python -m aftersales.biz.db
+
+mcp:
+	uv run python -m aftersales.mcp_biz.server
+
+eval-agent:
+	uv run python evals/run_agent.py

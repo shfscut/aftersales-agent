@@ -1,0 +1,62 @@
+"""把真实依赖组装起来：MCP 工具、模型、检索器 → 顶层图 + 每次调用的 context。
+
+    app = await build_app()
+    out = await app.graph.ainvoke({"messages": [...]}, app.config(thread_id), context=app.context(thread_id))
+"""
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from langchain_core.retrievers import BaseRetriever
+from langchain_core.tools import BaseTool
+from langchain_mcp_adapters.client import MultiServerMCPClient
+
+from aftersales.biz.tickets import McpTicketService
+from aftersales.config import get_settings
+from aftersales.graphs.aftersales import build_aftersales_agent
+from aftersales.graphs.main import AppContext, build_main_graph
+from aftersales.llm import get_chat_model
+from aftersales.rag.retrievers import build_retriever
+
+
+async def load_mcp_tools() -> list[BaseTool]:
+    s = get_settings()
+    client = MultiServerMCPClient(
+        {"biz": {"transport": "streamable_http", "url": s.mcp_url,
+                 "timeout": timedelta(seconds=s.mcp_timeout_s),
+                 "sse_read_timeout": timedelta(seconds=s.mcp_timeout_s)}},
+        handle_tool_errors=False,  # 异常交给 ToolFailureHandoff 处理，不变成普通错误文本给模型
+    )
+    return await client.get_tools()
+
+
+@dataclass
+class App:
+    graph: object
+    retriever: BaseRetriever
+    tickets: McpTicketService
+    router_llm: object
+    qa_llm: object
+
+    def context(self, thread_id: str) -> AppContext:
+        return AppContext(thread_id=thread_id, router_llm=self.router_llm, qa_llm=self.qa_llm,
+                          retriever=self.retriever, tickets=self.tickets,
+                          no_answer_threshold=get_settings().no_answer_threshold)
+
+    @staticmethod
+    def config(thread_id: str) -> dict:
+        return {"configurable": {"thread_id": thread_id}}
+
+
+async def build_app(checkpointer=None) -> App:
+    s = get_settings()
+    tools = await load_mcp_tools()
+    cheap = get_chat_model("cheap")
+    agent = build_aftersales_agent(get_chat_model("strong"), tools, fallback_model=cheap,
+                                   tool_timeout_s=s.mcp_timeout_s)
+    ticket_tool = next(t for t in tools if t.name == "create_ticket")
+    # 路由输出很短，正常 1–3 秒；网关偶发卡顿时 10 秒超时重试 1 次，不硬等 60 秒
+    router_llm = get_chat_model("cheap", timeout=10, max_retries=1)
+    qa_llm = get_chat_model("cheap", timeout=20, max_retries=1)  # 问答回答短，正常 2–5 秒
+    return App(graph=build_main_graph(agent, checkpointer=checkpointer), retriever=build_retriever("hybrid_rerank"),
+               tickets=McpTicketService(ticket_tool), router_llm=router_llm, qa_llm=qa_llm)

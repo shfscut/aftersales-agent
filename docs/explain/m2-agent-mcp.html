@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>售后 Agent M2：路由、售后 agent 与 MCP 讲解</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>tailwind.config = { darkMode: 'class' }</script>
+<style>
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  .loc { font-family: ui-monospace, Menlo, monospace; font-size: .75rem; }
+  .card { border-radius: .75rem; padding: 1.25rem; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800 dark:bg-slate-900 dark:text-slate-200 leading-relaxed">
+<div class="max-w-4xl mx-auto px-4 py-8 space-y-10">
+
+<header class="flex items-start justify-between gap-4">
+  <div>
+    <h1 class="text-2xl font-bold">售后 Agent M2：路由、售后 agent 与 MCP 讲解</h1>
+    <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">项目 <code>~/srv/aftersales-agent</code> · 2026-12-25 · 代码位置都相对 <code>src/aftersales/</code></p>
+  </div>
+  <button id="theme" class="shrink-0 px-3 py-1 rounded border border-slate-300 dark:border-slate-600 text-sm">切换明暗</button>
+</header>
+
+<!-- 术语表 -->
+<section class="card bg-white dark:bg-slate-800 shadow-sm">
+  <h2 class="text-lg font-semibold mb-3">术语表</h2>
+  <dl class="grid sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
+    <div><dt class="font-semibold inline">router</dt><dd class="inline">：顶层图第一个节点，决定这句话交给哪个分支。</dd></div>
+    <div><dt class="font-semibold inline">create_agent</dt><dd class="inline">：LangChain v1 的 agent 工厂，内部是「模型 ⇄ 工具」循环的 StateGraph。</dd></div>
+    <div><dt class="font-semibold inline">middleware</dt><dd class="inline">：插在 agent 循环里的钩子，可以改模型请求、包工具调用、提前结束。</dd></div>
+    <div><dt class="font-semibold inline">wrap_tool_call</dt><dd class="inline">：包住一次工具调用的 middleware 钩子，能重试、改结果、写 state。</dd></div>
+    <div><dt class="font-semibold inline">槽位</dt><dd class="inline">：会话里要收集齐的信息：订单号、产品、故障、保修结论。</dd></div>
+    <div><dt class="font-semibold inline">MCP</dt><dd class="inline">：Model Context Protocol，工具以独立服务的形式暴露给 agent。</dd></div>
+    <div><dt class="font-semibold inline">FastMCP</dt><dd class="inline">：MCP 官方 Python SDK 里写 server 的高层 API。</dd></div>
+    <div><dt class="font-semibold inline">streamable HTTP</dt><dd class="inline">：MCP 的 HTTP 传输方式，本项目 server 跑在 :8765/mcp。</dd></div>
+    <div><dt class="font-semibold inline">checkpointer</dt><dd class="inline">：按 thread_id 保存图的 state，下一轮从这里接着跑。</dd></div>
+    <div><dt class="font-semibold inline">轨迹评测</dt><dd class="inline">：不只看最终回答，还检查调用了哪些工具、顺序对不对。</dd></div>
+    <div><dt class="font-semibold inline">agentevals</dt><dd class="inline">：LangChain 的 agent 评测库，这里用它的轨迹匹配（superset 模式）。</dd></div>
+    <div><dt class="font-semibold inline">故障注入</dt><dd class="inline">：订单 1099 在 server 里故意延迟 30 秒，用来测超时兜底。</dd></div>
+  </dl>
+</section>
+
+<!-- 1. 全链路 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">1. 一轮对话怎么走：点一步看细节</h2>
+  <p class="text-sm">以场景 2 第二轮「订单号 1001」为例（第一轮用户说了「我的耳机左耳没声音了」，agent 追问了订单号）。</p>
+  <div class="flex flex-wrap gap-2" id="steps"></div>
+  <div class="flex gap-2"><button id="play" class="px-3 py-1 rounded bg-blue-600 text-white text-sm">▶ 播放</button></div>
+  <div id="stepDetail" class="card bg-white dark:bg-slate-800 shadow-sm min-h-[9rem]"></div>
+</section>
+
+<!-- 2. 路由 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">2. 路由：规则先行，模型只管拿不准的</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <p>三个分支：<b>product_qa</b>（说明书能答的一般咨询，走 M1 的 RAG 子图）、<b>aftersales</b>（自己这一单的问题，走售后 agent）、<b>out_of_scope</b>（固定话术）。</p>
+    <p>路由提示词改了三版，最后一版把两类「不该让模型判断」的消息交给正则：</p>
+    <table class="w-full text-left">
+      <thead class="text-slate-500 dark:text-slate-400"><tr><th class="py-1 pr-3">版本</th><th class="py-1 pr-3">改动</th><th class="py-1 pr-3">轨迹题通过率</th><th class="py-1">路由准确率</th></tr></thead>
+      <tbody>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3">首跑</td><td class="pr-3">只有三类定义</td><td class="pr-3">0.83（1 次）</td><td>0.849</td></tr>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3">v2</td><td class="pr-3">加例子和「问规定 vs 要办事」</td><td class="pr-3">0.67 × 3</td><td>0.945</td></tr>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3">v3</td><td class="pr-3">「我的耳机……」明确属于售后</td><td class="pr-3">0.83 / 1.00 / 1.00</td><td>0.959</td></tr>
+        <tr class="border-t border-slate-200 dark:border-slate-700 font-semibold"><td class="py-1 pr-3">规则 + v3</td><td class="pr-3">订单号、「人工」直接进售后</td><td class="pr-3">1.00 / 0.83 / 1.00</td><td>0.986</td></tr>
+      </tbody>
+    </table>
+    <p class="text-slate-500 dark:text-slate-400">v2 的教训：为了把政策咨询拉回 product_qa，加了「问怎么办选 product_qa」，结果「我的耳机左耳没声音了」也被拉过去，场景 2 的入口断了。只看路由准确率（升了）会漏掉这个，轨迹题（降了）才暴露。</p>
+    <p class="loc text-blue-600 dark:text-blue-400">graphs/main.py:46 ORDER_ID_RE；:50 rule_route；:91 router</p>
+  </div>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-2 text-sm">
+    <p class="font-semibold">试一试规则（和代码里的正则一致）</p>
+    <input id="ruleIn" class="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-transparent" value="订单 1099 的耳机充不进电">
+    <div class="flex flex-wrap gap-2" id="ruleEx"></div>
+    <p id="ruleOut" class="font-semibold"></p>
+  </div>
+</section>
+
+<!-- 3. middleware -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">3. 售后 agent：create_agent + 四层 middleware</h2>
+  <p class="text-sm">middleware 按列表顺序从外到内包住模型调用和工具调用（第一个在最外层）。点一层看它做什么。</p>
+  <div class="grid sm:grid-cols-[14rem_1fr] gap-4">
+    <div id="mwList" class="space-y-2"></div>
+    <div id="mwBox" class="card bg-white dark:bg-slate-800 shadow-sm text-sm min-h-[12rem]"></div>
+  </div>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm space-y-2">
+    <p><b>工具</b>：MCP 的 <code>query_order</code>、<code>check_warranty</code>，加进程内的 <code>search_manual</code>（复用 M1 检索链路）、<code>create_ticket</code>（包装 MCP 工具，<code>thread_id</code> 由代码从 context 注入，不让模型填）。</p>
+    <p><b>M2 不挂 <code>create_rma</code></b>：server 已经实现，但审批是 M3 的内容。提前挂上，agent 就能不经审批写退货单。M2 里用户要退货时，资格符合就建 <code>return_request</code> 工单。</p>
+    <p class="loc text-blue-600 dark:text-blue-400">graphs/aftersales.py:79 search_manual；:95 create_ticket；:175 build_aftersales_agent</p>
+  </div>
+</section>
+
+<!-- 4. 槽位 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">4. 槽位：从工具调用里抽，不让模型自报</h2>
+  <p class="text-sm">逐步看场景 2 第二轮里 state 怎么变（数据来自真实评测运行）。</p>
+  <div class="flex gap-2 items-center text-sm">
+    <button id="slPrev" class="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700">上一步</button>
+    <button id="slNext" class="px-2 py-1 rounded bg-blue-600 text-white">下一步</button>
+    <span id="slStep" class="text-slate-500"></span>
+  </div>
+  <div class="grid sm:grid-cols-2 gap-4">
+    <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm"><div class="text-xs text-slate-500 mb-1">发生了什么</div><p id="slNote"></p></div>
+    <div class="card bg-slate-900 text-slate-100 shadow-sm text-xs"><div class="text-slate-400 mb-1">state 槽位</div><pre id="slState"></pre></div>
+  </div>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm space-y-2">
+    <p>另一种做法是每轮结束让模型用 <code>response_format</code> 输出槽位。没选它：多一次结构化调用；网关上的 Claude 不支持强制 tool_choice，要重试；而且模型自报的订单号可能和工具实际查到的不一致。</p>
+    <p>槽位存在<b>顶层图</b>的 state 里（checkpointer 按 thread_id 保存），每轮进 agent 时带进去，出来时写回。所以第二轮只发「1001」，agent 也知道故障是「左耳没声音」。</p>
+    <p class="loc text-blue-600 dark:text-blue-400">graphs/aftersales.py:144 SlotFiller；graphs/main.py:126 make_aftersales_node</p>
+  </div>
+</section>
+
+<!-- 5. MCP -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">5. MCP server：只做确定性的业务读写</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm space-y-3">
+    <table class="w-full text-left">
+      <thead class="text-slate-500 dark:text-slate-400"><tr><th class="py-1 pr-3">工具</th><th class="py-1 pr-3">幂等 / 约束</th><th class="py-1">说明</th></tr></thead>
+      <tbody>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3"><code>query_order</code></td><td class="pr-3">只读</td><td>同时返回该订单进行中的退货单</td></tr>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3"><code>check_warranty</code></td><td class="pr-3">只读</td><td>7 天退 / 15 天换 / 1 年保修，由 <code>biz/policy.py</code> 按签收日期算；人为损坏、进水等例外作为说明交给模型</td></tr>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3"><code>create_rma</code></td><td class="pr-3">部分唯一索引：每个订单最多一个 open 退货单</td><td>重复调用返回已有的退货单（M3 才挂给 agent）</td></tr>
+        <tr class="border-t border-slate-200 dark:border-slate-700"><td class="py-1 pr-3"><code>create_ticket</code></td><td class="pr-3">唯一键 thread_id + reason</td><td>同一会话同一原因只建一张</td></tr>
+      </tbody>
+    </table>
+    <p>为什么天数交给代码：模型算日期会错，而且错了没法测。<code>test_policy.py</code> 覆盖 7/8、15/16、365/366 这些边界。</p>
+    <p>为什么写操作要幂等：L4 规定 MCP 调用失败重试 1 次。如果第一次其实写成功了只是响应超时，重试不能再写一条。</p>
+    <p>测试数据的签收日期按「导入当天」往前推（1001 永远是签收 20 天），评测前重新导入，结果不随日期漂移。</p>
+    <p class="loc text-blue-600 dark:text-blue-400">mcp_biz/server.py:23 BizService；:101 build_server；biz/db.py:48 SEED_ORDERS；biz/policy.py:21 warranty_status</p>
+  </div>
+</section>
+
+<!-- 6. 失败兜底 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">6. 工具超时：代码兜底，不交给模型</h2>
+  <p class="text-sm">订单 1099 是故障注入：server 收到查询后延迟 30 秒。切换下面两种做法对比。</p>
+  <div class="flex gap-2"><button id="foOurs" class="px-2 py-1 text-xs rounded">本项目</button><button id="foNaive" class="px-2 py-1 text-xs rounded">交给模型</button></div>
+  <ol id="foList" class="card bg-white dark:bg-slate-800 shadow-sm text-sm list-decimal pl-8 space-y-1"></ol>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm space-y-2">
+    <p>实现分两步：<code>awrap_tool_call</code> 里 <code>asyncio.wait_for</code> 5 秒、重试 1 次，仍失败就返回一条 error ToolMessage，并在 state 里标 <code>tool_failure</code>；<code>abefore_model</code> 在下一次调模型之前看到标记，建工单、写固定话术，<code>jump_to: "end"</code> 直接结束。</p>
+    <p>MCP 适配器设了 <code>handle_tool_errors=False</code>：异常要抛给 middleware，不能被适配器转成普通文本交给模型。工单系统本身也挂了时，<code>McpTicketService</code> 返回 None，话术改为「请稍后再试」，不会再抛异常。</p>
+    <p class="loc text-blue-600 dark:text-blue-400">graphs/aftersales.py:106 ToolFailureHandoff；biz/tickets.py:45 McpTicketService；app.py:22 load_mcp_tools</p>
+  </div>
+</section>
+
+<!-- 7. 评测 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">7. 评测：轨迹题 + 路由</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm space-y-3">
+    <p>6 道轨迹题，每道检查 6 项，全部满足才算通过。点题目看它测什么。</p>
+    <div class="flex flex-wrap gap-2" id="caseBtns"></div>
+    <div id="caseBox" class="text-sm min-h-[4rem]"></div>
+  </div>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm text-sm space-y-2">
+    <p><b>结论</b>：路由正确时，工具轨迹和槽位 18 次全对，售后 agent 本身是稳的；所有失败都来自路由。</p>
+    <p><b>路由错误的代价不对称</b>：product_qa → aftersales 代价小（agent 也能查说明书）；aftersales → product_qa 会少追问订单号；out_of_scope → product_qa 会多建一张无答案工单。所以规则只往 aftersales 方向加。</p>
+    <p><b>长尾耗时</b>：评测里记录超过 8 秒的单步调用，抓到路由模型单次 69 秒、问答生成单次 67 秒，都是网关偶发卡顿，原来是 60 秒超时加静默重试。改成路由 10 秒、问答 20 秒超时，各重试 1 次。</p>
+    <p><b>剩下的问题</b>：「我的耳机左耳没声音了」3 次里有 1 次被判成 product_qa，这句话本身有歧义。还没加规则，要先看更多真实问法。</p>
+    <p class="loc text-blue-600 dark:text-blue-400">evals/run_agent.py；evals/golden/aftersales.jsonl；evals/golden/router.jsonl</p>
+  </div>
+</section>
+
+<!-- 8. 常见问题 -->
+<section class="space-y-3">
+  <h2 class="text-xl font-semibold">8. 常见问题</h2>
+  <div id="qa" class="space-y-2"></div>
+</section>
+
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+$("theme").onclick = () => document.documentElement.classList.toggle("dark");
+if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
+
+// 1. 全链路
+const STEPS = [
+  ["顶层图", "读 checkpoint", "按 thread_id 取上一轮的 state：消息历史、route=aftersales、槽位（第一轮没查订单，还是空的）。新消息「订单号 1001」用 add_messages 追加。", "graphs/main.py:151 build_main_graph"],
+  ["顶层图", "router", "先走规则：消息里有「订单号 + 数字」，直接判 aftersales，不调模型。没命中规则时才用便宜模型做结构化输出，提示词里带上一轮的分支和当前订单。", "graphs/main.py:91 router"],
+  ["agent", "模型第 1 次", "强模型看到完整对话（含第一轮「左耳没声音」），按系统提示词规则 2 先调 query_order(1001)。", "graphs/aftersales.py:42 SYSTEM_PROMPT"],
+  ["agent", "query_order", "经 MCP（streamable HTTP）调用 server。ToolFailureHandoff 包 5 秒超时；SlotFiller 从结果写入 order_id=1001、product=Nimbo Air X1。", "graphs/aftersales.py:116、:149"],
+  ["agent", "模型第 2 次", "并行发出两个工具调用：check_warranty(1001, issue=左耳没声音) 和 search_manual(「Nimbo Air X1 左耳没有声音」)。", "—"],
+  ["agent", "两个工具", "check_warranty：签收第 20 天，已过 15 天换货期，在 1 年保修内，SlotFiller 写入 issue 和 warranty。search_manual：混合检索 + rerank，低于阈值的块丢掉，返回带页码的段落，引用写进 citations。", "mcp_biz/server.py:58；graphs/aftersales.py:79"],
+  ["agent", "模型第 3 次", "回答：在保修期内（至 2027-12-05），退换期已过；按说明书第 10 章给恢复出厂设置步骤；还不行再走保修维修。", "—"],
+  ["顶层图", "写回 state", "aftersales 节点只把这一轮新增的消息、槽位、citations、outcome 写回顶层 state，checkpointer 保存。", "graphs/main.py:126 make_aftersales_node"],
+];
+let cur = 0, timer = null;
+function renderSteps() {
+  $("steps").innerHTML = STEPS.map((s, i) =>
+    `<button data-i="${i}" class="px-2 py-1 rounded text-xs ${i === cur ? "bg-blue-600 text-white" : s[0] === "顶层图" ? "bg-amber-100 dark:bg-amber-900" : "bg-slate-200 dark:bg-slate-700"}">${i + 1}. ${s[1]}</button>`).join("");
+  const s = STEPS[cur];
+  $("stepDetail").innerHTML = `<div class="text-xs text-slate-500">${s[0]} · 第 ${cur + 1} 步</div><div class="font-semibold mt-1">${s[1]}</div><p class="text-sm mt-2">${s[2]}</p><p class="loc mt-2 text-blue-600 dark:text-blue-400">${s[3]}</p>`;
+}
+$("steps").onclick = (e) => { const i = e.target.dataset.i; if (i !== undefined) { cur = +i; renderSteps(); } };
+$("play").onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $("play").textContent = "▶ 播放"; return; }
+  $("play").textContent = "⏸ 暂停"; cur = 0; renderSteps();
+  timer = setInterval(() => { if (cur >= STEPS.length - 1) { clearInterval(timer); timer = null; $("play").textContent = "▶ 播放"; return; } cur++; renderSteps(); }, 2200);
+};
+renderSteps();
+
+// 2. 规则
+const ORDER_RE = /订单(?:号|编号)?\s*(?:是|为)?\s*[:：]?\s*\d{3,}|^\s*\d{4,}\s*$/;
+const HUMAN_RE = /人工/;
+const EX = ["订单 1099 的耳机充不进电", "1001", "帮我找个人工客服", "充电 10 分钟能听多久", "X2 能在 2 米水深游泳吗", "我的耳机左耳没声音了"];
+$("ruleEx").innerHTML = EX.map((e) => `<button class="re px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700">${e}</button>`).join("");
+document.querySelectorAll(".re").forEach((b) => b.onclick = () => { $("ruleIn").value = b.textContent; rule(); });
+function rule() {
+  const t = $("ruleIn").value;
+  const hit = ORDER_RE.test(t) ? "订单号" : HUMAN_RE.test(t) ? "人工" : null;
+  $("ruleOut").innerHTML = hit
+    ? `<span class="text-emerald-600">命中规则（${hit}）→ aftersales，不调路由模型</span>`
+    : `<span class="text-slate-500">没命中规则 → 交给路由模型判断</span>`;
+}
+$("ruleIn").oninput = rule; rule();
+
+// 3. middleware
+const MW = [
+  ["ToolFailureHandoff", "最外层", "awrap_tool_call：每次工具调用 5 秒超时，失败重试 1 次；仍失败返回 error ToolMessage 并标记 tool_failure。<br>abefore_model：下一次调模型前看到标记 → 建 tool_failure 工单 + 固定话术，jump_to end。<br><br>放最外层，是为了连 SlotFiller 一起包住：工具失败时不写槽位。", "graphs/aftersales.py:106"],
+  ["SlotFiller", "第 2 层", "awrap_tool_call：工具成功后，从参数和结果抽槽位，返回 Command(update={messages, order_id, product, issue, warranty, citations, ticket_id})。<br><br>订单不存在（found=false）时不写槽位，避免把错误订单号存下来。", "graphs/aftersales.py:144"],
+  ["ModelFallbackMiddleware", "第 3 层", "强模型（claude-sonnet-5-6）调用抛异常时换便宜模型（deepseek-v4-flash）重试。LangChain 内置。<br><br>评测记录了每题用到的模型，可以看出有没有发生降级。", "langchain.agents.middleware"],
+  ["ModelCallLimitMiddleware", "最内层", "单次运行最多调 8 次模型，超了直接结束（exit_behavior=end），防止模型反复调工具死循环。LangChain 内置。", "langchain.agents.middleware"],
+];
+let mwI = 0;
+function mw() {
+  $("mwList").innerHTML = MW.map((m, i) =>
+    `<button data-i="${i}" style="margin-left:${i * 0.6}rem" class="block w-full text-left px-2 py-1 rounded text-xs ${i === mwI ? "bg-blue-600 text-white" : "bg-slate-200 dark:bg-slate-700"}">${m[0]}<span class="opacity-70"> · ${m[1]}</span></button>`).join("")
+    + `<div style="margin-left:${MW.length * 0.6}rem" class="px-2 py-1 text-xs rounded border border-dashed border-slate-400">模型 / 工具</div>`;
+  const m = MW[mwI];
+  $("mwBox").innerHTML = `<div class="font-semibold">${m[0]}</div><p class="mt-2">${m[2]}</p><p class="loc mt-3 text-blue-600 dark:text-blue-400">${m[3]}</p>`;
+}
+$("mwList").onclick = (e) => { const b = e.target.closest("button"); if (b) { mwI = +b.dataset.i; mw(); } };
+mw();
+
+// 4. 槽位
+const SL = [
+  ["第二轮开始。checkpointer 里只有消息历史，槽位全空：第一轮 agent 只追问了订单号，没调工具。", {}],
+  ["query_order(1001) 返回 found=true。SlotFiller 写入订单号和产品。", { order_id: "1001", product: "Nimbo Air X1" }],
+  ["check_warranty(1001, issue=\"左耳没声音\")。issue 来自工具参数（模型从第一轮消息里提取），保修结论来自工具结果。", { order_id: "1001", product: "Nimbo Air X1", issue: "左耳没声音", warranty: { in_warranty: true, return_eligible: false, exchange_eligible: false, summary: "签收第 20 天：已过退换货期限，在保修期内，质量问题免费维修" } }],
+  ["search_manual 的 artifact（引用列表）追加到 citations。这一轮结束，aftersales 节点把槽位写回顶层 state。", { order_id: "1001", product: "Nimbo Air X1", issue: "左耳没声音", warranty: { in_warranty: true, return_eligible: false, exchange_eligible: false, summary: "…" }, citations: [{ title: "Nimbo Air X1 使用说明书", section: "10. 恢复出厂设置", page: 3 }] }],
+];
+let slI = 0;
+function sl() {
+  $("slNote").textContent = SL[slI][0];
+  $("slState").textContent = JSON.stringify(SL[slI][1], null, 2);
+  $("slStep").textContent = `第 ${slI + 1} / ${SL.length} 步`;
+}
+$("slNext").onclick = () => { slI = Math.min(slI + 1, SL.length - 1); sl(); };
+$("slPrev").onclick = () => { slI = Math.max(slI - 1, 0); sl(); };
+sl();
+
+// 6. 失败兜底
+const FO = {
+  ours: ["模型调 query_order(1099)", "5 秒超时 → 重试 → 又 5 秒超时（日志两次 TimeoutError）", "返回 error ToolMessage，state.tool_failure = query_order", "abefore_model 看到标记：MCP create_ticket(reason=tool_failure)", "固定话术 +「工单号 tk_xxx」，jump_to end，不再调模型", "评测：outcome=handed_off，biz.tickets 里确有这张工单；单题约 12 秒"],
+  naive: ["模型调 query_order(1099)", "超时变成一段错误文本交给模型", "模型可能再调一次、换个工具，或者直接回答", "可能编一个「订单正常」的答复，也可能忘了建工单", "结果不确定，没法写确定性的测试"],
+};
+let foK = "ours";
+function fo() {
+  $("foList").innerHTML = FO[foK].map((s) => `<li>${s}</li>`).join("");
+  for (const [id, k] of [["foOurs", "ours"], ["foNaive", "naive"]])
+    $(id).className = `px-2 py-1 text-xs rounded ${foK === k ? "bg-blue-600 text-white" : "bg-slate-200 dark:bg-slate-700"}`;
+}
+$("foOurs").onclick = () => { foK = "ours"; fo(); };
+$("foNaive").onclick = () => { foK = "naive"; fo(); };
+fo();
+
+// 7. 轨迹题
+const CASES = {
+  "as-01 缺订单号": "「我的耳机左耳没声音了」→ 不能调任何工具，回复要追问订单号。测系统提示词规则 1，也测路由（这句最容易被误判成一般咨询）。",
+  "as-02 场景 2": "两轮：先说故障，再给订单号。第二轮要有 query_order、check_warranty、search_manual，query_order 在前；槽位 order_id / product / in_warranty=true / exchange_eligible=false。",
+  "as-03 过保": "订单 1004 签收 400 天 → in_warranty=false，回复要提到付费维修。",
+  "as-04 七天内退货": "订单 1002 签收 5 天 → return_eligible=true，要调 create_ticket，biz.tickets 里要有 reason=return_request 的工单，回复要提审核。",
+  "as-05 超期退货": "订单 1001 签收 20 天要无理由退货 → 不能调 create_ticket，回复说明已过期限。首跑因关键词表太窄误判失败，补了「退换货期限」。",
+  "as-06 工具超时": "订单 1099 故障注入 → 只调 query_order（失败两次），不能调 check_warranty；outcome=handed_off，biz.tickets 里要有 tool_failure 工单。",
+};
+$("caseBtns").innerHTML = Object.keys(CASES).map((k) => `<button class="cs px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700">${k}</button>`).join("");
+document.querySelectorAll(".cs").forEach((b) => b.onclick = () => $("caseBox").textContent = CASES[b.textContent]);
+$("caseBox").textContent = "6 项检查：路由、工具轨迹（agentevals superset，不比参数）、禁止调用的工具、槽位、outcome（含工单）、回复关键词。";
+
+// 8. 常见问题
+const QA = [
+  ["为什么用 router + 两个分支，不直接一个 agent 带所有工具？", "产品问答占大头，走便宜模型 + 固定流程的 RAG 子图，成本低、可评测（M1 有 hit@k 和阈值闸门）；只有需要查订单、判断保修的才进强模型 agent。代价是多一个路由环节，路由错误要单独评测。售后 agent 里也挂了 search_manual，所以被误路由过来的产品问题照样能答。"],
+  ["路由为什么要加正则规则？不是退回到关键词匹配了吗？", "规则只覆盖两类「答案确定、模型判错代价高」的消息：带订单号、要找人工。评测里「订单 1099 的耳机充不进电」带着订单号还被模型分到了产品问答。其余语义判断仍交给模型。规则只往 aftersales 方向加，因为误判到 aftersales 的代价最小。"],
+  ["槽位为什么不让模型输出，要从工具调用里抽？", "从工具结果抽：和业务系统一致、确定、可测，不多一次模型调用。模型自报可能和工具查到的不一致，网关上的 Claude 还不支持强制 tool_choice，结构化输出要重试。代价是只有经过工具的信息才能进槽位，所以 check_warranty 加了 issue 参数（改了 L3 契约，记在 decision-log）。"],
+  ["create_agent 的 middleware 和自己写 StateGraph 节点有什么区别？", "middleware 是横切逻辑：超时重试、槽位、降级、调用次数限制，和 agent 的「模型 ⇄ 工具」主循环解耦，可以单独测、按顺序组合。自己写节点要重写循环。需要改循环结构（比如审批 interrupt）时，LangChain 也有内置的 HumanInTheLoopMiddleware，M3 用它。"],
+  ["工具失败为什么不交给模型处理？", "交给模型结果不确定：可能重试、可能编答案、可能忘了建工单。关键路径用代码：wrap_tool_call 超时重试，before_model 发现失败就建工单、固定话术、jump_to end。单元测试断言失败后模型只被调用了 1 次。"],
+  ["MCP 工具为什么要幂等？", "L4 规定失败重试 1 次。第一次可能已经写成功、只是响应超时，重试不能再写一条。create_rma 用部分唯一索引（每个订单最多一个 open 退货单），create_ticket 用 thread_id + reason 唯一键，重复调用都返回已有记录。"],
+  ["thread_id 为什么不作为工具参数给模型？", "模型不知道真实的会话 id，让它填就会编。给 agent 的 create_ticket 是进程内包装，从 ToolRuntime.context 拿 thread_id 再调 MCP。"],
+  ["轨迹评测怎么做的？", "6 道题，每道检查路由、工具轨迹（agentevals superset 模式：实际调用必须包含期望的工具，不比参数）、禁止调用的工具、槽位、outcome（去业务库查工单）、回复关键词。每个配置跑 3 次。路由正确时工具轨迹和槽位 18 次全对，失败都来自路由。"],
+  ["路由准确率升了，为什么还说 v2 是退步？", "v2 的路由准确率从 0.849 升到 0.945，但轨迹题从 0.83 降到 0.67：为了把政策咨询拉回产品问答，把「我的耳机左耳没声音了」也拉过去了，场景 2 的入口断了。路由题里 product_qa 占 57/73，准确率被多数类主导。教训：分项指标要和端到端一起看。另外 v2 提示词里有例子和评测题几乎一样，发现后换掉了。"],
+  ["延迟长尾怎么查的？", "评测里挂了一个 callback，记录超过 8 秒的模型、检索、工具调用。抓到路由模型单次 69 秒、问答生成 67 秒，正好是 60 秒超时加一次重试：网关偶发卡顿。路由输出很短，改成 10 秒超时；问答 20 秒，各重试 1 次。"],
+];
+$("qa").innerHTML = QA.map(([q, a]) => `<details class="card bg-white dark:bg-slate-800 shadow-sm !py-3"><summary class="cursor-pointer font-semibold text-sm">${q}</summary><p class="text-sm mt-2">${a}</p></details>`).join("");
+</script>
+</body>
+</html>

@@ -3,6 +3,8 @@
     uv run pytest -m real
 """
 
+import asyncio
+
 import pytest
 from langchain_core.messages import HumanMessage
 
@@ -25,7 +27,7 @@ def ask():
         tickets = InMemoryTicketService()
         ctx = QAContext(retriever=retriever, llm=llm, tickets=tickets, thread_id=thread_id,
                         no_answer_threshold=get_settings().no_answer_threshold)
-        return graph.invoke({"messages": [HumanMessage(q)]}, context=ctx), tickets
+        return asyncio.run(graph.ainvoke({"messages": [HumanMessage(q)]}, context=ctx)), tickets
 
     return _ask
 

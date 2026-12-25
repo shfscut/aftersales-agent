@@ -13,13 +13,5 @@ Role = Literal["cheap", "strong", "judge"]
 def get_chat_model(role: Role, **kwargs) -> BaseChatModel:
     s = get_settings()
     name = {"cheap": s.cheap_model, "strong": s.strong_model, "judge": s.judge_model}[role]
-    return init_chat_model(
-        name,
-        model_provider="openai",
-        base_url=s.llm_base_url,
-        api_key=s.llm_api_key,
-        timeout=60,
-        max_retries=2,
-        stream_usage=True,
-        **kwargs,
-    )
+    params = {"timeout": 60, "max_retries": 2, "stream_usage": True, **kwargs}
+    return init_chat_model(name, model_provider="openai", base_url=s.llm_base_url, api_key=s.llm_api_key, **params)

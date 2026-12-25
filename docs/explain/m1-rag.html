@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>售后 Agent M1：RAG 链路讲解</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>tailwind.config = { darkMode: 'class' }</script>
+<style>
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  .loc { font-family: ui-monospace, Menlo, monospace; font-size: .75rem; }
+  .card { border-radius: .75rem; padding: 1.25rem; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800 dark:bg-slate-900 dark:text-slate-200 leading-relaxed">
+<div class="max-w-4xl mx-auto px-4 py-8 space-y-10">
+
+<header class="flex items-start justify-between gap-4">
+  <div>
+    <h1 class="text-2xl font-bold">售后 Agent M1：RAG 链路讲解</h1>
+    <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">项目 <code>~/srv/aftersales-agent</code> · 2026-12-24 · 代码位置都相对仓库根目录</p>
+  </div>
+  <button id="theme" class="shrink-0 px-3 py-1 rounded border border-slate-300 dark:border-slate-600 text-sm">切换明暗</button>
+</header>
+
+<!-- 术语表 -->
+<section class="card bg-white dark:bg-slate-800 shadow-sm">
+  <h2 class="text-lg font-semibold mb-3">术语表</h2>
+  <dl class="grid sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
+    <div><dt class="font-semibold inline">chunk</dt><dd class="inline">：说明书切出的一块文字，检索的最小单位。</dd></div>
+    <div><dt class="font-semibold inline">章节前缀</dt><dd class="inline">：chunk 开头加的「【文档标题 > 章节】」。</dd></div>
+    <div><dt class="font-semibold inline">BM25</dt><dd class="inline">：按关键词打分的检索。中文要先分词。</dd></div>
+    <div><dt class="font-semibold inline">向量检索</dt><dd class="inline">：按 embedding 余弦相似度检索。</dd></div>
+    <div><dt class="font-semibold inline">RRF</dt><dd class="inline">：按名次融合多路检索结果，不看原始分数。</dd></div>
+    <div><dt class="font-semibold inline">rerank</dt><dd class="inline">：用交叉编码模型给「问题 + chunk」逐对打分，重新排序。</dd></div>
+    <div><dt class="font-semibold inline">阈值闸门</dt><dd class="inline">：rerank 最高分低于阈值时，代码直接拒答，不调模型。</dd></div>
+    <div><dt class="font-semibold inline">误拒</dt><dd class="inline">：可回答的题被拒答。</dd></div>
+    <div><dt class="font-semibold inline">hit@k</dt><dd class="inline">：所有证据都出现在前 k 个 chunk 里的题目比例。</dd></div>
+    <div><dt class="font-semibold inline">MRR</dt><dd class="inline">：第一个命中 chunk 名次倒数的平均值。</dd></div>
+    <div><dt class="font-semibold inline">golden 集</dt><dd class="inline">：带证据和参考答案的评测题，共 57 道。</dd></div>
+    <div><dt class="font-semibold inline">裁判模型</dt><dd class="inline">：对比参考答案、给回答判 correct / partial / wrong 的模型。</dd></div>
+  </dl>
+</section>
+
+<!-- 1. 全链路 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">1. 全链路：点一步看细节</h2>
+  <p class="text-sm">离线三步把 PDF 变成 chunk 入库；在线一个问题走六步。点下面的步骤，或按「播放」。</p>
+  <div class="flex flex-wrap gap-2" id="steps"></div>
+  <div class="flex gap-2"><button id="play" class="px-3 py-1 rounded bg-blue-600 text-white text-sm">▶ 播放</button></div>
+  <div id="stepDetail" class="card bg-white dark:bg-slate-800 shadow-sm min-h-[9rem]"></div>
+</section>
+
+<!-- 2. PDF 解析 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">2. PDF 解析：PyMuPDF 只给坐标，结构要自己还原</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <p>PyMuPDF 返回文字片段、字号和坐标。还原规则有四条，每条对应一个实际问题：</p>
+    <table class="w-full text-left">
+      <thead class="text-slate-500 dark:text-slate-400"><tr><th class="py-1 pr-3">规则</th><th class="py-1 pr-3">解决的问题</th><th class="py-1">代码</th></tr></thead>
+      <tbody class="divide-y divide-slate-200 dark:divide-slate-700">
+        <tr><td class="py-2 pr-3"><code>find_tables()</code> 转 Markdown 表格；表格内的文字不进正文</td><td class="pr-3">否则表格会被拆成一行一个单元格</td><td class="loc">rag/loader.py:63 page_to_markdown<br>rag/loader.py:48 _table_markdown</td></tr>
+        <tr><td class="py-2 pr-3">字号 ≥ 15 / 11.5 / 9.5 → #、##、###</td><td class="pr-3">PDF 没有标题标记，只有字号</td><td class="loc">rag/loader.py:18 H1, H2, H3<br>rag/loader.py:86</td></tr>
+        <tr><td class="py-2 pr-3">y &lt; 50（第 2 页起）或离底边 &lt; 30 → 丢弃</td><td class="pr-3">页眉的文档标题、页脚页码会混进正文</td><td class="loc">rag/loader.py:19 HEADER_Y, FOOTER_MARGIN</td></tr>
+        <tr><td class="py-2 pr-3">上一行右端离右边缘 &lt; 60 且行距正常 → 接上一段</td><td class="pr-3">PyMuPDF 会把同一段的自动换行拆进不同的块，按块合并会断段</td><td class="loc">rag/loader.py:92</td></tr>
+      </tbody>
+    </table>
+    <p class="font-semibold pt-2">换行拼接规则（试一试）</p>
+    <p>拼接时要决定加不加空格。中文之间不加；中文与英文 / 数字之间、英文之间加一个；标点两侧不加。</p>
+    <div class="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
+      <label class="text-xs">上一行末尾<input id="jl" value="游泳时请切换到" class="w-full mt-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 dark:bg-slate-900"></label>
+      <label class="text-xs">下一行开头<input id="jr" value="MP3 模式。" class="w-full mt-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 dark:bg-slate-900"></label>
+      <div class="flex gap-1 flex-wrap">
+        <button class="jex px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700" data-l="让发声单元贴近耳" data-r="屏">中+中</button>
+        <button class="jex px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700" data-l="只能连接 1" data-r="台设备">数+中</button>
+        <button class="jex px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700" data-l="「LE" data-r="Audio」开关">英+英</button>
+        <button class="jex px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700" data-l="支持 LE Audio、" data-r="多点连接">标点</button>
+      </div>
+    </div>
+    <div class="px-3 py-2 rounded bg-slate-100 dark:bg-slate-900"><span class="text-xs text-slate-500">结果：</span><code id="jout"></code> <span id="jwhy" class="text-xs text-slate-500"></span></div>
+    <p class="loc">rag/loader.py:34 join_text；表格单元格内换行用同一个函数（rag/loader.py:48）</p>
+    <p><b>为什么不用 pymupdf4llm</b>：它的版面模式会把换行处的英文或数字挪到段落后面（「切换到 模式。」+ 单独一行「MP3」），表格单元格里还会出现 <code>&lt;br&gt;</code>。自写 loader 后，规则都能讲清、能测。保真测试要求说明书源文件的每一行都在解析结果里原样出现（<span class="loc">tests/test_documents.py test_every_source_line_survives_pdf_parsing</span>）。</p>
+  </div>
+</section>
+
+<!-- 3. 分块与前缀 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">3. 分块与章节前缀</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <ol class="list-decimal pl-5 space-y-1">
+      <li>先按 ## / ### 标题切成章节。一个章节不会和别的章节混在一块。</li>
+      <li>章节超过 500 字再用 <code>RecursiveCharacterTextSplitter</code> 切，重叠 50 字，分隔符依次是空行、换行、句号、分号。表格每行一个换行，所以表格只会在行与行之间断开。</li>
+      <li>每块记下起始页码，用于引用。</li>
+      <li>块开头加章节前缀。4 份文档共 50 块，最长 338 字，所以实际上没有一个章节被二次切开。</li>
+    </ol>
+    <p class="loc">rag/documents.py:39 split_document；:41 chunk_size=500；:50 separators；:95 前缀</p>
+    <div class="flex gap-2 items-center"><span class="font-semibold">同一块内容</span>
+      <button id="pfxOff" class="px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700">无前缀</button>
+      <button id="pfxOn" class="px-2 py-1 text-xs rounded bg-blue-600 text-white">带前缀</button></div>
+    <pre id="pfxBox" class="px-3 py-2 rounded bg-slate-100 dark:bg-slate-900 text-xs whitespace-pre-wrap"></pre>
+    <p>三款耳机都有「规格参数」「按键说明」，内容格式几乎一样。没有前缀时，「|重量|29 克|」这块里没有产品名，向量和 BM25 都分不清是哪款。</p>
+    <div id="retrievalChart" class="space-y-2"></div>
+    <p class="text-xs text-slate-500">数据：evals/results/20261224-180018-retrieval-baseline.md，47 道可回答题。前缀让向量检索 hit@1 从 0.55 提到 0.79，是 M1 单项收益最大的改动。</p>
+  </div>
+</section>
+
+<!-- 4. 混合检索与 RRF -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">4. BM25 + 向量，用 RRF 融合</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <p>BM25 分数没有上限，余弦相似度在 0 到 1 之间，两者不能直接相加。RRF 只用名次：</p>
+    <p class="text-center text-base"><code>score(d) = Σ<sub>每路检索</sub> 1 / (rrf_k + rank<sub>d</sub>)</code>，rrf_k = 60</p>
+    <p class="loc">rag/retrievers.py:62 HybridRetriever；:77 公式；config.py:31 rrf_k = 60</p>
+    <p>下面用 4 个 chunk 演示。拖动 rrf_k，看融合名次怎么变：</p>
+    <label class="flex items-center gap-3 text-xs">rrf_k <input id="rrfk" type="range" min="0" max="120" value="60" class="flex-1"><b id="rrfkv">60</b></label>
+    <div class="overflow-x-auto"><table class="w-full text-left text-xs" id="rrfTable"></table></div>
+    <p id="rrfNote" class="text-xs text-slate-500"></p>
+    <ul class="list-disc pl-5 space-y-1">
+      <li>BM25 要先分词：<code>jieba.lcut_for_search</code> 加停用词（<span class="loc">rag/retrievers.py:24 tokenize</span>）。默认的空格切分对中文无效。</li>
+      <li>BM25 是自己用 <code>rank_bm25</code> 写的 Retriever（<span class="loc">rag/retrievers.py:28</span>），语料只有 50 块，启动时从表里全量读进内存（<span class="loc">rag/store.py:47 load_all_chunks</span>）。</li>
+      <li>两路各取前 10，融合后取前 10 给 rerank。</li>
+      <li>效果：无前缀时两路各自 hit@4 = 0.85，漏掉的题几乎不重合，融合后 hit@4 = 0.96。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 5. rerank 与闸门 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">5. rerank 与阈值闸门</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <p>rerank 用 <code>bge-reranker-v2-m3</code> 给「问题 + chunk」逐对打 0–1 分，取前 4（<span class="loc">rag/retrievers.py:86 siliconflow_rerank；config.py rerank_top_n=4</span>）。最高分低于阈值时，<code>gate</code> 直接走拒答 + 建工单，不调生成模型（<span class="loc">graphs/product_qa.py:83 gate</span>）。</p>
+    <p>下面是第 1 轮评测里每道题的 rerank 最高分（真实数据）。拖动阈值，看闸门拦下多少题：</p>
+    <label class="flex items-center gap-3 text-xs">阈值 <input id="thr" type="range" min="0" max="1" step="0.01" value="0.05" class="flex-1"><b id="thrv">0.05</b></label>
+    <svg id="thrSvg" viewBox="0 0 600 110" class="w-full h-28"></svg>
+    <div class="grid grid-cols-2 gap-3 text-xs">
+      <div class="px-3 py-2 rounded bg-rose-50 dark:bg-rose-950"><b>可回答题被闸门误拒</b>：<span id="thrFR"></span></div>
+      <div class="px-3 py-2 rounded bg-emerald-50 dark:bg-emerald-950"><b>无答案题被闸门拦下</b>：<span id="thrNA"></span>（其余交给模型拒答）</div>
+    </div>
+    <ul class="list-disc pl-5 space-y-1">
+      <li>基线阈值 0.3 拦下了 3 道可回答题（最高分 0.08、0.10、0.17）。</li>
+      <li>按分布改成 0.05（<span class="loc">config.py:34</span>）：可回答题最低 0.077，一题不误拒；无答案题 10 道里拦下 6 道。</li>
+      <li>两道无答案题分数很高：「Pro 充电盒红灯一直闪」0.75（指示灯表讲了别的颜色），「X2 能用 Nimbo Link 调 EQ 吗」0.91（App 是 Pro 的）。这类只能靠模型判断，所以闸门是第一道关，不是唯一的关。</li>
+      <li>设计决定 D18：确定性的部分由代码守，阈值用评测集调。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 6. 结构化输出 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">6. 结构化输出：先写证据，再下结论</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <p><b>一句话</b>：同样的资料、同样的模型，只把 schema 里字段的顺序换一下，误拒率从 0.17 降到 0.06。</p>
+    <p><b>为什么顺序有影响</b>：</p>
+    <ol class="list-decimal pl-5 space-y-1">
+      <li>结构化输出的本质是：模型调用一个工具，工具参数是一段 JSON。</li>
+      <li>模型逐个 token 从左往右写这段 JSON，字段按 schema 里定义的顺序出现。</li>
+      <li>写下的 token 不能撤回。后面的字段只能顺着前面已写的内容往下写。</li>
+      <li>所以第一个字段就是模型「第一时间的判断」。把结论放第一个，模型还没整理资料就要下结论。</li>
+    </ol>
+    <p><b>真实例子 rag-22</b>「X2 能同时连两台手机吗？」检索第 1 条就是答案（rerank 0.99）：资料写「X2 不支持多点连接，同一时间只能连接 1 台设备」。点「下一步」看模型怎么一个字段一个字段写 JSON：</p>
+    <div class="flex flex-wrap gap-2 items-center">
+      <button id="soOld" class="px-2 py-1 text-xs rounded">基线 schema</button>
+      <button id="soNew" class="px-2 py-1 text-xs rounded">第 1 轮 schema</button>
+      <span class="mx-1 text-slate-400">|</span>
+      <button id="soPrev" class="px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700">上一步</button>
+      <button id="soNext" class="px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700">下一步</button>
+      <span id="soStep" class="text-xs text-slate-500"></span>
+    </div>
+    <pre id="soBox" class="px-3 py-2 rounded bg-slate-100 dark:bg-slate-900 text-xs whitespace-pre-wrap min-h-[7rem]"></pre>
+    <p id="soNote" class="px-3 py-2 rounded bg-amber-50 dark:bg-amber-900/30"></p>
+    <p class="text-xs text-slate-500">基线那一列的 JSON 是示意：评测只记录了结果（answerable=false → 拒答 + 建工单），没存模型的原始 JSON。第 1 轮的回答是真实输出。</p>
+    <p><b>我对基线错误的解释</b>：这道题的正确答案是「不能」。模型在第一个字段就要回答「能不能答」，容易把「答案是不能」和「答不了」混在一起。先让它摘出原文，原文一写出来，answerable 自然就是 true。</p>
+    <p class="loc">graphs/product_qa.py:40 class Answer（字段顺序）；ANSWER_PROMPT（按 1–4 顺序填写，并说明「只能答一部分也算可回答」）；generate 节点</p>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><b>和思维链（CoT）的关系</b>：这就是把思维链放进 schema。不需要额外的推理字段，quote 本身就是推理过程，还能顺带给出引用。</li>
+      <li><b>为什么用 function_calling</b>：默认的 json_schema 方式被模型服务拒绝（要求消息里出现 "json"）；工具调用方式在 spike 里验证过。</li>
+      <li><b>解析失败</b>：模型偶尔不调用工具，解析结果是 None。重试 1 次，仍为 None 就按拒答处理。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 7. 评测与归因 -->
+<section class="space-y-4">
+  <h2 class="text-xl font-semibold">7. 评测与误差归因</h2>
+  <div class="card bg-white dark:bg-slate-800 shadow-sm space-y-3 text-sm">
+    <p><b>命中怎么判</b>：每道题写「证据组」= 文档 + 必须同时出现的关键词。chunk 来自该文档且包含全部关键词才算命中（<span class="loc">evals/run_rag.py:44 matches</span>）。不用 chunk id，所以换分块方式不用改题。</p>
+    <p><b>题型</b>：47 道可回答（事实、表格、政策、跨章节 / 跨文档）+ 10 道无答案。</p>
+    <p class="font-semibold">基线 8 道误拒，按原因拆开（点一类看题目）：</p>
+    <div class="flex flex-wrap gap-2" id="causeBtns"></div>
+    <div id="causeBox" class="px-3 py-2 rounded bg-slate-100 dark:bg-slate-900 text-xs min-h-[4rem]"></div>
+    <table class="w-full text-left text-xs mt-2">
+      <thead class="text-slate-500 dark:text-slate-400"><tr><th class="py-1">轮次</th><th>正确率</th><th>误拒率</th><th>引用命中</th><th>无答案拒答率</th></tr></thead>
+      <tbody class="divide-y divide-slate-200 dark:divide-slate-700">
+        <tr><td class="py-1">基线（阈值 0.3）</td><td>0.81</td><td>0.17</td><td>0.81</td><td>1.00</td></tr>
+        <tr><td class="py-1">第 1 轮（字段顺序 + 提示词 + 阈值 0.05）</td><td>0.91</td><td>0.06</td><td>0.94</td><td>1.00</td></tr>
+        <tr><td class="py-1">golden 修正后重跑（第 1 轮配置）</td><td>0.94</td><td>0.04</td><td>0.96</td><td class="text-red-600 dark:text-red-400"><b>0.80</b></td></tr>
+        <tr><td class="py-1">第 2 轮（禁止推断），跑 3 次</td><td><b>0.91 / 0.94 / 0.96</b></td><td><b>0.04 / 0.04 / 0.02</b></td><td>0.94 / 0.91 / 0.98</td><td><b>1.00 × 3</b></td></tr>
+      </tbody>
+    </table>
+    <p class="text-xs text-slate-500">前 3 行每行只跑了 1 次。模型输出有随机性，相差 1 道题不算显著。数据：evals/README.md。</p>
+
+    <p class="font-semibold pt-2">第 2 轮：放宽「可回答」的副作用</p>
+    <ol class="list-decimal pl-5 space-y-1">
+      <li>第 1 轮为了降误拒，提示词写「只要资料里有答案就算可回答，哪怕只能回答一部分」。误拒率 0.17 → 0.06。</li>
+      <li>人工核对 golden、改了 3 道题后重跑，无答案拒答率掉到 0.80。2 道无答案题被模型作答：
+        <ul class="list-disc pl-5">
+          <li>rag-54「X2 能用 Nimbo Link App 调 EQ 吗」→ 模型答「不可以」。</li>
+          <li>rag-48「Pro 充电盒红灯一直闪是什么意思」→ 模型答「Pro 没有红灯」。</li>
+        </ul>
+      </li>
+      <li>这 2 道题和 golden 的修改无关。第 1 轮碰巧拒答了，这次随机性让问题暴露出来。原因：模型从「说明书没写」推断出「不支持 / 没有」，放宽后的提示词让它更敢推断。</li>
+      <li>它们的 rerank 最高分是 0.75 和 0.91（见第 5 节），阈值闸门拦不住，只能靠模型自己判断。</li>
+      <li>修复：提示词加一条「资料没写某个功能或状态，不能推断为『不支持』『没有』，也填 false」。跑 3 次，拒答率都是 1.00，误拒率没有上升。</li>
+    </ol>
+    <p class="loc">graphs/product_qa.py ANSWER_PROMPT 第 3 条</p>
+    <p><b>教训</b>：误拒率和无答案拒答率互相牵制，调一个必须同时看另一个；只跑 1 次会漏掉问题，关键配置至少跑 3 次。</p>
+
+    <p class="font-semibold pt-2">golden 本身怎么核对</p>
+    <p>57 道题人工逐道核对太慢。<span class="loc">evals/check_golden.py</span> 先让机器筛掉明显没问题的题：</p>
+    <ul class="list-disc pl-5 space-y-1">
+      <li><b>规则检查</b>（不调模型）：证据关键词能否找到；关键词是否太宽（命中 &gt; 3 个 chunk 会让检索评测「白捡」命中）；参考答案的数字是否在证据原文里；问题的产品和证据文档是否一致。</li>
+      <li><b>两个模型盲答</b>：两个不同厂商的模型看全部说明书、看不到参考答案，各自回答，再由裁判和参考答案对比。两个都一致才算通过。</li>
+      <li><b>人工结论入档</b>：看过、结论是「不改」的题记进 reviewed.json，带题目内容哈希；题目改了会重新列出。</li>
+    </ul>
+    <p>结果：57 道里机器通过 51 道，人只看 6 道。发现 3 处真问题，例如 rag-44 的关键词「MP3 模式」命中 8 个 chunk，检索命中是白捡的；改窄后向量检索 hit@4 从 0.96 降到 0.91，这才是真实数字。</p>
+  </div>
+</section>
+
+<!-- 8. 常见问题 -->
+<section class="space-y-3">
+  <h2 class="text-xl font-semibold">8. 常见问题</h2>
+  <div id="qa" class="space-y-2"></div>
+</section>
+
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+$("theme").onclick = () => document.documentElement.classList.toggle("dark");
+if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
+
+// 1. 全链路
+const STEPS = [
+  ["离线", "解析 PDF", "ManualPDFLoader 每页输出一个 Markdown Document：表格转 Markdown，按字号还原标题，按坐标去页眉页脚、拼回换行。", "rag/loader.py:106 ManualPDFLoader"],
+  ["离线", "分块", "按标题切章节，过长再按 500 字切；每块记页码，开头加「【文档 > 章节】」。chunk id = uuid5(doc_id + 序号 + 内容 hash)，重复导入结果相同。", "rag/documents.py:39 split_document"],
+  ["离线", "入库", "bge-m3 生成 1024 维向量，写入 PGVectorStore。embedding 按「模型名 + 文本」缓存到本地，免费版限流时退避重试。", "rag/ingest.py:17 ingest；rag/cache.py:50 CachedEmbeddings"],
+  ["在线", "改写", "只有一轮对话时直接用原问题，省一次模型调用；多轮时用便宜模型补全指代（「那它充电要多久」→「Nimbo Swim X2 的充电时间」）。", "graphs/product_qa.py:71 rewrite"],
+  ["在线", "召回", "BM25（jieba 分词）和向量各取前 10。", "rag/retrievers.py:28 BM25Retriever；:48 VectorRetriever"],
+  ["在线", "RRF 融合", "按名次融合两路结果，取前 10。", "rag/retrievers.py:62 HybridRetriever"],
+  ["在线", "rerank", "bge-reranker-v2-m3 逐对打分，取前 4，分数写进 metadata.rerank_score。", "rag/retrievers.py:86 siliconflow_rerank"],
+  ["在线", "闸门", "最高分 < 0.05 → 直接拒答并建工单，不调生成模型。", "graphs/product_qa.py:83 gate"],
+  ["在线", "生成 / 拒答", "结构化输出：先摘原文，再回答，最后判断能否回答。answerable=false 或解析失败 → 拒答并建工单（同一会话同一原因只建一张）。", "graphs/product_qa.py:91 generate；:115 no_answer"],
+];
+let cur = 0, timer = null;
+function renderSteps() {
+  $("steps").innerHTML = STEPS.map((s, i) =>
+    `<button data-i="${i}" class="px-2 py-1 rounded text-xs ${i === cur ? "bg-blue-600 text-white" : s[0] === "离线" ? "bg-amber-100 dark:bg-amber-900" : "bg-slate-200 dark:bg-slate-700"}">${i + 1}. ${s[1]}</button>`).join("");
+  const s = STEPS[cur];
+  $("stepDetail").innerHTML = `<div class="text-xs text-slate-500">${s[0]} · 第 ${cur + 1} 步</div><div class="font-semibold mt-1">${s[1]}</div><p class="text-sm mt-2">${s[2]}</p><p class="loc mt-2 text-blue-600 dark:text-blue-400">${s[3]}</p>`;
+}
+$("steps").onclick = (e) => { const i = e.target.dataset.i; if (i !== undefined) { cur = +i; renderSteps(); } };
+$("play").onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $("play").textContent = "▶ 播放"; return; }
+  $("play").textContent = "⏸ 暂停"; cur = 0; renderSteps();
+  timer = setInterval(() => { cur = (cur + 1) % STEPS.length; renderSteps(); if (cur === STEPS.length - 1) { clearInterval(timer); timer = null; $("play").textContent = "▶ 播放"; } }, 1800);
+};
+renderSteps();
+
+// 2. join_text
+const kind = (c) => !c ? "" : /[A-Za-z0-9]/.test(c) ? "latin" : /[\u4e00-\u9fff]/.test(c) ? "cjk" : "punct";
+function join() {
+  const l = $("jl").value.trimEnd(), r = $("jr").value.trimStart();
+  const a = kind(l.slice(-1)), b = kind(r.slice(0, 1));
+  const sp = (a === "latin" && b === "latin") || (a === "latin" && b === "cjk") || (a === "cjk" && b === "latin");
+  $("jout").textContent = l + (sp ? " " : "") + r;
+  const name = { latin: "英文/数字", cjk: "中文", punct: "标点", "": "空" };
+  $("jwhy").textContent = `（${name[a]} + ${name[b]} → ${sp ? "加空格" : "不加"}）`;
+}
+["jl", "jr"].forEach((id) => $(id).oninput = join);
+document.querySelectorAll(".jex").forEach((b) => b.onclick = () => { $("jl").value = b.dataset.l; $("jr").value = b.dataset.r; join(); });
+join();
+
+// 3. 前缀
+const RAW = "|项目|参数|\n|---|---|\n|型号|NB-X2|\n|重量|29 克|\n|蓝牙版本|5.3|\n|存储空间|32GB，约可存储 8000 首 MP3 歌曲|\n…";
+function pfx(on) {
+  $("pfxBox").textContent = (on ? "【Nimbo Swim X2 使用说明书 > 3. 规格参数】\n" : "") + RAW;
+  $("pfxOn").className = `px-2 py-1 text-xs rounded ${on ? "bg-blue-600 text-white" : "bg-slate-200 dark:bg-slate-700"}`;
+  $("pfxOff").className = `px-2 py-1 text-xs rounded ${!on ? "bg-blue-600 text-white" : "bg-slate-200 dark:bg-slate-700"}`;
+}
+$("pfxOn").onclick = () => pfx(true); $("pfxOff").onclick = () => pfx(false); pfx(true);
+const RET = [["向量", 0.55, 0.79], ["BM25", 0.53, 0.62], ["混合 RRF", 0.55, 0.68], ["混合 + rerank", 0.72, 0.85]];
+$("retrievalChart").innerHTML = `<div class="text-xs font-semibold">hit@1：灰 = 无前缀，蓝 = 带前缀</div>` + RET.map(([n, a, b]) => `
+  <div class="text-xs"><div class="mb-0.5">${n}</div>
+  <div class="flex items-center gap-2"><div class="h-3 bg-slate-400 rounded" style="width:${a * 80}%"></div><span>${a.toFixed(2)}</span></div>
+  <div class="flex items-center gap-2 mt-0.5"><div class="h-3 bg-blue-600 rounded" style="width:${b * 80}%"></div><span>${b.toFixed(2)}</span></div></div>`).join("");
+
+// 4. RRF
+const R = [["A：X2 规格参数表", 1, 3], ["B：X1 规格参数表", 2, null], ["C：X2 防水说明", 4, 1], ["D：X2 产品概述", null, 2]];
+function rrf() {
+  const k = +$("rrfk").value; $("rrfkv").textContent = k;
+  const rows = R.map(([n, b, v]) => ({ n, b, v, s: (b ? 1 / (k + b) : 0) + (v ? 1 / (k + v) : 0) })).sort((x, y) => y.s - x.s);
+  $("rrfTable").innerHTML = `<thead class="text-slate-500 dark:text-slate-400"><tr><th class="py-1">融合名次</th><th>chunk</th><th>BM25 名次</th><th>向量名次</th><th>RRF 分</th></tr></thead><tbody class="divide-y divide-slate-200 dark:divide-slate-700">` +
+    rows.map((r, i) => `<tr><td class="py-1">${i + 1}</td><td>${r.n}</td><td>${r.b ?? "未召回"}</td><td>${r.v ?? "未召回"}</td><td>${r.s.toFixed(4)}</td></tr>`).join("") + "</tbody>";
+  $("rrfNote").textContent = k < 5
+    ? "rrf_k 很小时，排第 1 的权重远大于第 2，融合结果接近「谁排第一信谁」。"
+    : "rrf_k 越大，名次差异的影响越平缓：两路都召回的 chunk（A、C）更容易排前面。60 是论文里的常用值。";
+}
+$("rrfk").oninput = rrf; rrf();
+
+// 5. 阈值
+const ANS = [0.077,0.098,0.173,0.349,0.357,0.417,0.483,0.582,0.652,0.668,0.69,0.714,0.72,0.771,0.811,0.832,0.876,0.883,0.887,0.894,0.9,0.914,0.927,0.927,0.942,0.954,0.962,0.964,0.966,0.969,0.976,0.98,0.98,0.983,0.983,0.988,0.989,0.992,0.993,0.994,0.994,0.995,0.995,0.996,0.996,0.997,0.999];
+const NOANS = [0.001,0.001,0.007,0.008,0.034,0.037,0.135,0.267,0.754,0.907];
+function thr() {
+  const t = +$("thr").value; $("thrv").textContent = t.toFixed(2);
+  const x = (v) => 20 + v * 560;
+  let svg = `<line x1="20" y1="35" x2="580" y2="35" stroke="#94a3b8"/><line x1="20" y1="80" x2="580" y2="80" stroke="#94a3b8"/>`;
+  svg += `<text x="20" y="18" font-size="10" fill="#64748b">可回答（47）</text><text x="20" y="64" font-size="10" fill="#64748b">无答案（10）</text>`;
+  ANS.forEach((v) => svg += `<circle cx="${x(v)}" cy="35" r="4" fill="${v < t ? "#e11d48" : "#2563eb"}" opacity=".75"/>`);
+  NOANS.forEach((v) => svg += `<circle cx="${x(v)}" cy="80" r="4" fill="${v < t ? "#059669" : "#f59e0b"}" opacity=".85"/>`);
+  svg += `<line x1="${x(t)}" y1="22" x2="${x(t)}" y2="95" stroke="#dc2626" stroke-dasharray="3 3"/>`;
+  [0, 0.25, 0.5, 0.75, 1].forEach((v) => svg += `<text x="${x(v) - 6}" y="106" font-size="9" fill="#64748b">${v}</text>`);
+  $("thrSvg").innerHTML = svg;
+  $("thrFR").textContent = `${ANS.filter((v) => v < t).length} / 47`;
+  $("thrNA").textContent = `${NOANS.filter((v) => v < t).length} / 10`;
+}
+$("thr").oninput = thr; thr();
+
+// 6. 结构化输出
+const SO = {
+  old: [
+    ['{\n  "answerable": false', "第 1 个字段就要下结论。模型刚读到问题「能同时连两台吗」，资料里写的是「不支持」，它把「答案是否定的」当成了「答不了」，写下 false。"],
+    ['{\n  "answerable": false,\n  "answer": "说明书里没有相关内容"', "false 已经写下，撤不回。后面的 answer 只能顺着它写。"],
+    ['{\n  "answerable": false,\n  "answer": "说明书里没有相关内容",\n  "cited": []', "结果：generate 节点看到 answerable=false，走 no_answer，给用户回「没找到」并建工单。实际资料第 1 条就是答案。"],
+  ],
+  new: [
+    ['{\n  "quote": "X2 不支持多点连接，同一时间只能连接 1 台设备"', "第 1 个字段先摘原文。这一步只是「找」，不需要判断能不能答。"],
+    ['{\n  "quote": "X2 不支持多点连接，同一时间只能连接 1 台设备",\n  "answer": "X2 不支持同时连接两台手机，同一时间只能连接 1 台设备。"', "原文已经写在前面，answer 顺着原文写。（这句是评测里的真实输出。）"],
+    ['{\n  "quote": "X2 不支持多点连接，同一时间只能连接 1 台设备",\n  "answer": "X2 不支持同时连接两台手机，同一时间只能连接 1 台设备。",\n  "answerable": true', "现在才判断。问题变成「上面的 quote 能不能支撑 answer」，答案明显是 true。"],
+    ['{\n  "quote": "X2 不支持多点连接，同一时间只能连接 1 台设备",\n  "answer": "X2 不支持同时连接两台手机，同一时间只能连接 1 台设备。",\n  "answerable": true,\n  "cited": [1]\n}', "最后写引用编号。结果：正确回答，引用命中。基线 8 道误拒题里，这类「模型先下结论」有 4 道，改完后修好 3 道。"],
+  ],
+};
+let soK = "old", soI = 0;
+function so() {
+  const steps = SO[soK];
+  $("soBox").textContent = steps[soI][0];
+  $("soNote").textContent = steps[soI][1];
+  $("soStep").textContent = `第 ${soI + 1} / ${steps.length} 步`;
+  for (const [id, k] of [["soOld", "old"], ["soNew", "new"]])
+    $(id).className = `px-2 py-1 text-xs rounded ${soK === k ? "bg-blue-600 text-white" : "bg-slate-200 dark:bg-slate-700"}`;
+}
+$("soOld").onclick = () => { soK = "old"; soI = 0; so(); };
+$("soNew").onclick = () => { soK = "new"; soI = 0; so(); };
+$("soNext").onclick = () => { soI = Math.min(soI + 1, SO[soK].length - 1); so(); };
+$("soPrev").onclick = () => { soI = Math.max(soI - 1, 0); so(); };
+so();
+
+// 7. 归因
+const CAUSE = {
+  "阈值太高（3）": "rag-37「买了 5 天不想要了，能退吗」0.08；rag-41「退款多久能到账」0.17；rag-45「X1 和 X2 哪个更轻」0.10。<br>前两道检索其实命中了，只是口语问法和条款原文差得远，rerank 打分低。→ 阈值按分布调到 0.05。",
+  "模型先下结论（4）": "rag-07「X1 怎么切到下一首歌」0.71；rag-22「X2 能同时连两台手机吗」0.99；rag-39「充电线坏了保修多久」0.35；rag-42「退货审核通过以后，多久之内要寄回」0.77。<br>答案都在检索结果里。→ 字段顺序改为先摘原文。第 1 轮后 rag-39 仍拒答（答案在保修表格的第 3 行）。",
+  "跨文档比较（1）": "rag-45 需要同时拿到 X1 和 X2 的规格表，单次检索做不到。→ 待做：把问题拆成子问题分别检索。",
+};
+$("causeBtns").innerHTML = Object.keys(CAUSE).map((k) => `<button class="cb px-2 py-1 text-xs rounded bg-slate-200 dark:bg-slate-700">${k}</button>`).join("");
+document.querySelectorAll(".cb").forEach((b) => b.onclick = () => $("causeBox").innerHTML = CAUSE[b.textContent]);
+$("causeBox").innerHTML = "点上面的按钮。";
+
+// 8. 常见问题
+const QA = [
+  ["为什么要混合检索，不只用向量？", "两路漏掉的题几乎不重合：BM25 擅长型号、数字、专有词（「FLAC」「IP68」）；向量擅长口语改写（「下雨天跑步能戴吗」→ 防护等级）。在本评测集上，无前缀时两路 hit@4 都是 0.85，融合后 0.96。"],
+  ["RRF 和加权求和有什么区别？", "加权求和要先把 BM25 分数和余弦相似度归一化到同一量纲，归一化方式会影响结果。RRF 只看名次，不需要归一化，也不需要调权重；代价是丢掉了分数差距的信息。"],
+  ["阈值是怎么定的？会不会过拟合评测集？", "看评测集里可回答题和无答案题的 rerank 最高分分布，选在可回答题最低分（0.077）以下。会有过拟合风险：只有 57 道题。所以阈值定得保守，宁可让模型多判断，也不让闸门误拒；后续要加题再验证。"],
+  ["分数很高的无答案题怎么办？", "例如「Pro 充电盒红灯一直闪」rerank 0.75，因为指示灯表讲了别的颜色。闸门拦不住，靠生成环节：要求模型先摘原文，摘不到就 answerable=false。评测里 10 道无答案题全部拒答。"],
+  ["章节前缀为什么有用？和 contextual retrieval 有什么关系？", "同名章节在三款产品里格式一样，块里不带产品名，检索分不清。前缀把文档和章节信息补进块里，是 contextual retrieval 的最简版本：不用 LLM 生成上下文，直接用文档结构。向量 hit@1 0.55 → 0.79。"],
+  ["评测里的「命中」怎么判，为什么不用 chunk id？", "每道题写「文档 + 关键词」作为证据组，块来自该文档且包含全部关键词才算命中。换分块方式后 chunk id 会变，用证据组就不用改题。跨章节题有多组证据，要求全部命中。"],
+  ["结构化输出为什么调整字段顺序就有效？", "模型按字段顺序生成。answerable 放在最前，模型还没整理证据就要先下结论；把 quote 放最前，相当于强制先写出依据。基线 4 道模型误拒在第 1 轮修好了 3 道。"],
+  ["降误拒的改动有没有副作用？怎么发现的？", "有。第 1 轮放宽了「可回答」的标准，误拒率 0.17 → 0.06；后来重跑时无答案拒答率掉到 0.80：模型从「说明书没写」推断出「不支持」。这类题 rerank 分很高（0.75、0.91），阈值拦不住。加一条禁止推断的规则，跑 3 次拒答率都是 1.00，误拒率不变。教训：两个指标要一起看，关键配置至少跑 3 次。"],
+  ["golden 集的质量怎么保证？", "check_golden.py：规则检查（关键词能否找到、是否太宽、数字是否在原文里）+ 两个不同厂商的模型盲答，和参考答案都一致才算通过。57 道里人只看 6 道，发现 3 处真问题；人工结论带内容哈希入档，题目改了会重新核对。"],
+  ["还有哪些问题没解决？", "跨文档比较题 rag-45（3 次都拒答，需要拆子问题多路检索，放到 M2）；表格深处的信息 rerank 打分偏低。"],
+];
+$("qa").innerHTML = QA.map(([q, a]) => `<details class="card bg-white dark:bg-slate-800 shadow-sm !py-3"><summary class="cursor-pointer font-semibold text-sm">${q}</summary><p class="text-sm mt-2">${a}</p></details>`).join("");
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{"q": "我的耳机左耳没声音了", "route": "aftersales"}
+{"q": "订单 1004 的充电盒充不进电了", "route": "aftersales"}
+{"q": "订单 1002 的耳机我不想要了，想退货", "route": "aftersales"}
+{"q": "帮我查一下订单 1005 到哪了", "route": "aftersales"}
+{"q": "我上周买的 Pro 降噪突然没效果了，还在保修吗", "route": "aftersales"}
+{"q": "耳机摔了一下右耳就不响了，能修吗", "route": "aftersales"}
+{"q": "我要换货，收到的 X2 有杂音", "route": "aftersales"}
+{"q": "转人工", "route": "aftersales"}
+{"q": "我的 X1 充电盒灯不亮了，怎么办", "route": "aftersales"}
+{"q": "退货申请提交了多久能审核完", "route": "product_qa"}
+{"q": "保修期是多久", "route": "product_qa"}
+{"q": "今天天气怎么样", "route": "out_of_scope"}
+{"q": "帮我写一首关于海的诗", "route": "out_of_scope"}
+{"q": "iPhone 16 的电池能用多久", "route": "out_of_scope"}
+{"q": "推荐一家附近的火锅店", "route": "out_of_scope"}
+{"q": "你们公司股票代码是多少", "route": "out_of_scope"}

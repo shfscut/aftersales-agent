@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://aftersales:aftersales@localhost:5432/aftersales"
     chunk_table: str = "manual_chunks"
 
+    # 业务工具 MCP server
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8765
+    mcp_url: str = "http://127.0.0.1:8765/mcp"
+    mcp_timeout_s: float = 5.0  # L4：超时 5s，重试 1 次
+
     # 检索参数（用评测集调）
     vector_k: int = 10
     bm25_k: int = 10

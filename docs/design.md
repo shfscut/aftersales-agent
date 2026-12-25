@@ -93,7 +93,7 @@ stateDiagram-v2
 | 工具 | 参数 | 审批 | 幂等 / 说明 |
 |---|---|---|---|
 | `query_order` | order_id | 否 | 同时返回该订单的待审批 / 进行中退货 |
-| `check_warranty` | order_id | 否 | |
+| `check_warranty` | order_id, issue | 否 | 资格按签收日期由代码计算（2026-12-25 加 issue，供槽位记录故障） |
 | `create_rma` | order_id, reason | 是 | 订单部分唯一索引；重复调用返回已有退货单 |
 | `create_ticket` | thread_id, reason, summary | 否 | `thread_id + reason` |
 
@@ -157,3 +157,13 @@ stateDiagram-v2
 | D22 | 工具失败由代码兜底建工单 | 关键路径确定性，可写测试 | — |
 | D23 | 按 M1–M5 推进 | M1 就有评测数字，M3 核心亮点齐 | — |
 | D24 | PDF 解析用 PyMuPDF 自写 loader，不用 pymupdf4llm（2026-12-24 本人决定） | 解析逻辑自己可控、能讲清；pymupdf4llm 版面模式会挪动换行处的英文 / 数字 | 遇到扫描件、复杂版式需要 OCR / 版面模型 |
+
+## L5 实现记录（M2，2026-12-25）
+
+| # | 决定 | 原因 | 什么情况下推翻 |
+|---|---|---|---|
+| D25 | M2 的 agent 不挂 `create_rma`；用户要退换货时，资格符合就建 `return_request` 工单 | 审批是 M3 的内容，提前挂会出现不经审批写退货单 | M3 挂上 `create_rma` + `HumanInTheLoopMiddleware` 后撤掉 |
+| D26 | 槽位（订单号、产品、故障、保修结论）由 `wrap_tool_call` middleware 从工具参数和结果写入 state | 和工具结果一致、可测，不多一次模型调用 | 需要槽位的信息不经过任何工具 |
+| D27 | `create_ticket` 给 agent 用的是进程内包装，`thread_id` 由代码从 context 注入 | 不让模型填会话 id | — |
+| D28 | 路由先走确定性规则（带订单号、提到「人工」→ aftersales），其余交给便宜模型；路由模型 10s 超时重试 1 次 | 带订单号的消息被模型误判过；OpenAI 兼容网关偶发卡顿 60s+ | 规则误伤一般性咨询 |
+| D29 | 保修 / 退换货资格由 MCP server 按签收日期计算（`biz/policy.py`），例外情况（人为损坏、进水）作为说明交给模型 | 天数计算不能交给模型 | — |

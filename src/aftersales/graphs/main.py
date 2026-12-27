@@ -133,7 +133,7 @@ def make_aftersales_node(agent: AftersalesAgent):
                                  no_answer_threshold=ctx.no_answer_threshold)
         slots = {k: state[k] for k in SLOTS if k in state}
         out = await agent.ainvoke({"messages": state["messages"], **slots, "citations": []}, context=agent_ctx)
-        update = {k: out[k] for k in SLOTS if k in out}
+        update = {k: out[k] for k in SLOTS if out.get(k)}  # agent 里没填的槽位是空值，不写回
         update["messages"] = _new_messages(state["messages"], out["messages"])
         update["citations"] = out.get("citations", [])
         update["outcome"] = out.get("outcome", "answered")

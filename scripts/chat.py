@@ -3,6 +3,7 @@
     uv run python scripts/chat.py                       # 交互式，同一个 thread 多轮
     uv run python scripts/chat.py "订单 1002 的耳机左耳没声音" "已经重置过了"   # 依次发送，跑完退出
     uv run python scripts/chat.py --quiet ...           # 只看回复，不打印轨迹
+    退货会停下等审批，这时扮演主管输入：/approve 或 /reject 原因
 
 前置：make up（Postgres）、make seed-biz、make mcp（另开终端）。
 """
@@ -15,6 +16,7 @@ import warnings
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from aftersales.app import build_app
 
@@ -47,18 +49,45 @@ def _show_update(ns: tuple, node: str, update) -> None:
             print(f"{pad}  {k} = {_short(v, 120)}")
 
 
+def _resume_command(pending, text: str) -> Command | None:
+    """把 /approve、/reject 原因 变成恢复图的 Command；其它输入返回 None。"""
+    cmd, _, reason = text.strip().partition(" ")
+    if cmd == "/approve":
+        decision = {"type": "approve"}
+    elif cmd == "/reject":
+        decision = {"type": "reject", "message": f"主管拒绝：{reason or '未说明原因'}"}
+    else:
+        return None
+    return Command(resume={pending.id: {"decisions": [decision]}})
+
+
 async def turn(app, thread_id: str, text: str, quiet: bool) -> None:
+    pending = (await app.graph.aget_state(app.config(thread_id))).interrupts
     graph_input = {"messages": [HumanMessage(text)]}
+    if pending:
+        # 挂起时发新消息会让审批悄悄丢失（D14），必须拦住
+        graph_input = _resume_command(pending[0], text)
+        if graph_input is None:
+            print("（正在等主管审批，不能发新消息。输入 /approve 或 /reject 原因）\n")
+            return
+    elif text.startswith(("/approve", "/reject")):
+        print("（现在没有待审批的申请）\n")
+        return
     if quiet:
-        out = await app.graph.ainvoke(graph_input, app.config(thread_id), context=app.context(thread_id))
+        await app.graph.ainvoke(graph_input, app.config(thread_id), context=app.context(thread_id))
     else:
         # subgraphs=True：节点内部调用的子图（product_qa、aftersales agent）的每一步也流出来
         async for ns, chunk in app.graph.astream(graph_input, app.config(thread_id), context=app.context(thread_id),
                                                  stream_mode="updates", subgraphs=True):
             for node, update in chunk.items():
                 _show_update(ns, node, update)
-        out = await app.graph.aget_state(app.config(thread_id))
-        out = out.values
+    state = await app.graph.aget_state(app.config(thread_id))
+    out = state.values
+    if state.interrupts:
+        for a in state.interrupts[0].value["action_requests"]:
+            print(f"\n[等待主管审批] {a['description']}")
+        print("输入 /approve 或 /reject 原因\n")
+        return
     print(f"\n助手：{out['messages'][-1].content}")
     print(f"（route={out.get('route')} outcome={out.get('outcome')} order_id={out.get('order_id')} "
           f"ticket_id={out.get('ticket_id')}）\n")

@@ -41,14 +41,14 @@ def test_s2_asks_for_order_id_without_calling_tools():
     model = scripted(AIMessage("麻烦提供一下订单号，我帮你查保修。"))
     out, _, calls = run(model, [HumanMessage("左耳没声音")])
     assert calls == []
-    assert "order_id" not in out
+    assert not out.get("order_id")
     assert "订单号" in out["messages"][-1].content
 
 
 def test_s2_unknown_order_does_not_fill_slots():
     model = scripted(AIMessage("", tool_calls=[call("query_order", {"order_id": "9999"})]), AIMessage("没查到这个订单号"))
     out, _, _ = run(model, [HumanMessage("订单 9999 左耳没声音")])
-    assert "order_id" not in out
+    assert not out.get("order_id")
 
 
 def test_s5_tool_timeout_hands_off_with_ticket_and_skips_model():
@@ -63,25 +63,37 @@ def test_s5_tool_timeout_hands_off_with_ticket_and_skips_model():
     ticket = tickets.tickets[("th_5", "tool_failure")]
     assert out["ticket_id"] == ticket["ticket_id"] and ticket["ticket_id"] in out["messages"][-1].content
     assert "query_order" in ticket["summary"]
+    assert "订单号 1001" in ticket["summary"]  # 槽位还是空的，订单号取自失败的调用参数
     assert isinstance(out["messages"][-2], ToolMessage) and out["messages"][-2].status == "error"
     assert len(model.seen) == 1  # 失败后不再调用模型
 
 
-def test_return_request_creates_ticket_with_injected_thread_id():
+def test_exchange_request_creates_ticket_with_injected_thread_id():
     model = scripted(
-        AIMessage("", tool_calls=[call("create_ticket", {"reason": "return_request", "summary": "1002 Nimbo Pro 七天无理由退货"})]),
-        AIMessage("已提交退货申请，主管会在 1 至 2 个工作日内审核。"),
+        AIMessage("", tool_calls=[call("create_ticket", {"reason": "exchange_request", "summary": "1002 有杂音，换货"})]),
+        AIMessage("已提交换货申请，主管会在 1 至 2 个工作日内审核。"),
     )
-    out, tickets, _ = run(model, [HumanMessage("我要退货")], thread_id="th_7")
-    assert ("th_7", "return_request") in tickets.tickets
-    assert out["ticket_id"] == tickets.tickets[("th_7", "return_request")]["ticket_id"]
+    out, tickets, _ = run(model, [HumanMessage("我要换货")], thread_id="th_7")
+    assert ("th_7", "exchange_request") in tickets.tickets
+    assert out["ticket_id"] == tickets.tickets[("th_7", "exchange_request")]["ticket_id"]
 
 
-def test_create_rma_is_not_exposed_in_m2():
-    agent = build_aftersales_agent(scripted(AIMessage("x")), fake_mcp_tools())
-    tool_names = set(agent.nodes["tools"].bound.tools_by_name)
-    assert "create_rma" not in tool_names
-    assert {"query_order", "check_warranty", "search_manual", "create_ticket"} <= tool_names
+def test_parallel_tool_calls_do_not_conflict():
+    """两个工具在同一步都写 order_id：没有 reducer 时会抛 InvalidUpdateError。"""
+    both = [call("query_order", {"order_id": "1001"}), call("check_warranty", {"order_id": "1001", "issue": "左耳没声音"})]
+    out, _, _ = run(scripted(AIMessage("", tool_calls=both), AIMessage("在保修期内")), [HumanMessage("订单 1001 左耳没声音")])
+    assert out["order_id"] == "1001" and out["warranty"]["in_warranty"] is True
+
+    searches = [call("search_manual", {"query": "a"}, id="s1"), call("search_manual", {"query": "b"}, id="s2")]
+    out, _, _ = run(scripted(AIMessage("", tool_calls=searches), AIMessage("ok")), [HumanMessage("怎么重置")])
+    assert len(out["citations"]) == 2
+
+
+def test_parallel_tool_failures_hand_off_once():
+    both = [call("query_order", {"order_id": "1001"}), call("check_warranty", {"order_id": "1001", "issue": "左耳没声音"})]
+    out, tickets, _ = run(scripted(AIMessage("", tool_calls=both)), [HumanMessage("订单 1001 左耳没声音")],
+                          slow={"query_order", "check_warranty"})
+    assert out["outcome"] == "handed_off" and len(tickets.tickets) == 1
 
 
 class BrokenTickets:

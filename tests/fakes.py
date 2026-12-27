@@ -35,7 +35,8 @@ def call(name: str, args: dict, id: str | None = None) -> dict:
 
 
 TODAY = date(2026, 12, 25)
-ORDERS = {"1001": ("Nimbo Air X1", TODAY - timedelta(days=20)), "1004": ("Nimbo Pro", TODAY - timedelta(days=400))}
+ORDERS = {"1001": ("Nimbo Air X1", TODAY - timedelta(days=20)), "1002": ("Nimbo Pro", TODAY - timedelta(days=5)),
+          "1004": ("Nimbo Pro", TODAY - timedelta(days=400))}
 
 
 def fake_mcp_tools(slow: set[str] = frozenset(), calls: list | None = None):
@@ -61,6 +62,8 @@ def fake_mcp_tools(slow: set[str] = frozenset(), calls: list | None = None):
     async def check_warranty(order_id: str, issue: str) -> str:
         """查保修"""
         await maybe_hang("check_warranty")
+        if order_id not in ORDERS:
+            return json.dumps({"found": False, "order_id": order_id})
         product, delivered = ORDERS[order_id]
         return json.dumps({"found": True, "order_id": order_id, "product": product, "issue": issue,
                            **warranty_status(delivered, TODAY)}, ensure_ascii=False)
@@ -68,6 +71,7 @@ def fake_mcp_tools(slow: set[str] = frozenset(), calls: list | None = None):
     @tool
     async def create_rma(order_id: str, reason: str) -> str:
         """建退货单"""
+        await maybe_hang("create_rma")
         return json.dumps({"created": True, "rma_id": "rma_x"})
 
     @tool

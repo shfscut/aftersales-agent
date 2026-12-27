@@ -1,0 +1,181 @@
+"""会话的一轮怎么跑：API 和 worker 共用。
+
+一轮 = 把输入交给图 → 流出事件 → 图停在审批前时写审批记录。
+同一会话同一时间只能有一轮在跑，用 Postgres 会话级锁保证，api 和 worker 两个进程都遵守。
+"""
+
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import psycopg
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langgraph.types import Command
+
+from aftersales.biz.approvals import OrderBusy
+
+log = logging.getLogger(__name__)
+
+ORDER_BUSY_TEXT = "没有提交：这个订单已经有等待审批的退货申请，或进行中的退货单，不能重复提交。"
+# create_rma 要等审批，模型提出调用时并没有开始执行，不发 tool_start
+APPROVAL_TOOLS = {"create_rma"}
+HANDED_OFF = {"handed_off", "no_answer"}  # 工具故障、说明书答不上来，都已建工单
+
+
+class ThreadBusy(Exception):
+    """这个会话有一轮正在跑。"""
+
+
+class PgThreads:
+    """会话登记和会话锁。消息和槽位都在 checkpointer 里，这里只记录会话存在。"""
+
+    def __init__(self, dsn: str):
+        self.dsn = dsn
+
+    async def _conn(self) -> psycopg.AsyncConnection:
+        return await psycopg.AsyncConnection.connect(self.dsn, autocommit=True)
+
+    async def create(self) -> str:
+        thread_id = f"th_{uuid.uuid4().hex}"  # 没有登录，会话号本身不能被猜到
+        async with await self._conn() as conn:
+            await conn.execute("INSERT INTO biz.threads (thread_id) VALUES (%s)", (thread_id,))
+        return thread_id
+
+    async def exists(self, thread_id: str) -> bool:
+        async with await self._conn() as conn:
+            cur = await conn.execute("SELECT 1 FROM biz.threads WHERE thread_id = %s", (thread_id,))
+            return await cur.fetchone() is not None
+
+    @asynccontextmanager
+    async def lock(self, thread_id: str) -> AsyncIterator[None]:
+        """拿不到锁立刻抛 ThreadBusy。锁跟着连接走，进程崩溃时自动释放。"""
+        async with await self._conn() as conn:
+            cur = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
+            if not (await cur.fetchone())[0]:
+                raise ThreadBusy(thread_id)
+            yield
+
+
+@dataclass
+class Conversations:
+    app: Any  # aftersales.app.App
+    approvals: Any  # ApprovalStore
+    threads: Any  # PgThreads
+
+    async def _state(self, thread_id: str):
+        return await self.app.graph.aget_state(self.app.config(thread_id))
+
+    async def _record(self, thread_id: str, interrupt) -> dict:
+        [action] = interrupt.value["action_requests"]  # ReturnGate 保证一次只有一个申请
+        return await self.approvals.create(
+            thread_id=thread_id, interrupt_id=interrupt.id, order_id=action["args"]["order_id"],
+            reason=action["args"].get("reason", ""), description=action["description"])
+
+    async def run_turn(self, thread_id: str, graph_input) -> AsyncIterator[dict]:
+        """跑一轮，产出 {"event", "data"}。调用方必须先拿到会话锁。"""
+        while True:
+            async for event in self._stream(thread_id, graph_input):
+                yield event
+            state = await self._state(thread_id)
+            if not state.interrupts:
+                break
+            interrupt = state.interrupts[0]
+            try:
+                approval = await self._record(thread_id, interrupt)
+            except OrderBusy:
+                # 另一个会话先提交了：按拒绝恢复，让模型告诉用户
+                graph_input = _resume(interrupt.id, {"type": "reject", "message": ORDER_BUSY_TEXT})
+                continue
+            yield {"event": "interrupt", "data": {"approval_id": approval["approval_id"]}}
+            break
+        values = state.values
+        if not state.interrupts:
+            for c in values.get("citations") or []:
+                yield {"event": "citation", "data": c}
+        yield {"event": "done", "data": {"status": _status(state), "route": values.get("route"),
+                                         "ticket_id": values.get("ticket_id")}}
+
+    async def _stream(self, thread_id: str, graph_input) -> AsyncIterator[dict]:
+        streamed: set[str] = set()  # 已经逐字发过的消息
+        async for ns, mode, chunk in self.app.graph.astream(
+                graph_input, self.app.config(thread_id), context=self.app.context(thread_id),
+                stream_mode=["messages", "updates"], subgraphs=True):
+            if mode == "messages":
+                msg, meta = chunk
+                # 只有售后 agent 的模型是逐字回复；路由和产品问答是结构化输出，不能直接给用户看
+                if isinstance(msg, AIMessageChunk) and meta.get("langgraph_node") == "model" and msg.text:
+                    streamed.add(msg.id)
+                    yield {"event": "token", "data": {"text": msg.text}}
+                continue
+            for node, update in chunk.items():
+                messages = _messages(update)
+                if ns and node == "model":
+                    for m in messages:
+                        for c in getattr(m, "tool_calls", []):
+                            if c["name"] not in APPROVAL_TOOLS:
+                                yield {"event": "tool_start", "data": {"id": c["id"], "name": c["name"]}}
+                elif ns and node == "tools":
+                    for m in messages:
+                        if isinstance(m, ToolMessage):
+                            yield {"event": "tool_end", "data": {"id": m.tool_call_id, "name": m.name, "status": m.status}}
+                elif not ns and messages and isinstance(messages[-1], AIMessage) and messages[-1].id not in streamed:
+                    # 固定话术、产品问答：整段作为一个 token 发出
+                    yield {"event": "token", "data": {"text": messages[-1].text}}
+
+    async def pending(self, thread_id: str) -> dict | None:
+        """会话在等审批时返回审批记录，否则 None。调用方必须先拿到会话锁。
+
+        图停下后、写审批记录前进程崩溃，记录就缺了：在这里补写。
+        """
+        state = await self._state(thread_id)
+        if not state.interrupts:
+            return None
+        try:
+            return await self._record(thread_id, state.interrupts[0])
+        except OrderBusy:
+            await self._reject_busy(thread_id, state.interrupts[0].id)
+            return None
+
+    async def _reject_busy(self, thread_id: str, interrupt_id: str) -> None:
+        async for _ in self.run_turn(thread_id, _resume(interrupt_id, {"type": "reject", "message": ORDER_BUSY_TEXT})):
+            pass
+
+    async def resume_approval(self, approval_id: str) -> bool:
+        """按主管的决定恢复会话。已经恢复过（重复投递）时什么都不做，返回 False。"""
+        approval = await self.approvals.get(approval_id)
+        if approval is None or approval["status"] not in ("approved", "rejected"):
+            raise ValueError(f"审批 {approval_id} 还没有决定")
+        thread_id = approval["thread_id"]
+        async with self.threads.lock(thread_id):
+            state = await self._state(thread_id)
+            if approval["interrupt_id"] not in [i.id for i in state.interrupts]:
+                return False
+            decision = {"type": "approve"} if approval["status"] == "approved" else {
+                "type": "reject", "message": f"主管拒绝：{approval['note'] or '未说明原因'}"}
+            async for _ in self.run_turn(thread_id, _resume(approval["interrupt_id"], decision)):
+                pass
+        return True
+
+    async def history(self, thread_id: str) -> dict:
+        state = await self._state(thread_id)
+        messages = [{"role": "user" if isinstance(m, HumanMessage) else "assistant", "text": m.text}
+                    for m in state.values.get("messages", []) if isinstance(m, (HumanMessage, AIMessage)) and m.text]
+        return {"thread_id": thread_id, "status": _status(state), "messages": messages}
+
+
+def _resume(interrupt_id: str, decision: dict) -> Command:
+    return Command(resume={interrupt_id: {"decisions": [decision]}})
+
+
+def _status(state) -> str:
+    if state.interrupts:
+        return "waiting_approval"
+    return "handed_off" if state.values.get("outcome") in HANDED_OFF else "active"
+
+
+def _messages(update) -> list:
+    updates = update if isinstance(update, list) else [update]
+    return [m for u in updates if isinstance(u, dict) for m in u.get("messages") or []]

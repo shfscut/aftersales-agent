@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS biz.tickets (
     UNIQUE (thread_id, reason)
 );
 
+CREATE TABLE IF NOT EXISTS biz.threads (
+    thread_id   text PRIMARY KEY,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS biz.approvals (
     approval_id   text PRIMARY KEY,
     thread_id     text NOT NULL,

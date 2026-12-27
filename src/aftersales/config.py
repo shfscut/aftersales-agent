@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +32,11 @@ class Settings(BaseSettings):
     mcp_url: str = "http://127.0.0.1:8765/mcp"
     mcp_timeout_s: float = 5.0  # L4：超时 5s，重试 1 次
 
+    # HTTP API
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+    supervisor_token: str = ""  # 审批接口用；不填则审批接口一律拒绝
+
     # 检索参数（用评测集调）
     vector_k: int = 10
     bm25_k: int = 10
@@ -48,4 +54,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    # Settings 只把 .env 读进自己的字段；SSL_CERT_FILE、LANGSMITH_* 是别的库直接读环境变量的，要另外导出。
+    # 已有的环境变量优先。
+    load_dotenv(".env")
     return Settings()

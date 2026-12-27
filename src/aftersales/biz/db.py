@@ -1,8 +1,11 @@
-"""模拟业务库：Postgres `biz` schema（订单、退货单、工单）。只有 MCP server 进程访问它。
+"""模拟业务库：Postgres `biz` schema（订单、退货单、工单、审批）。
+
+订单、退货单、工单只有 MCP server 进程访问；审批由 API / worker 读写（biz/approvals.py）。
 
 唯一约束（L1）：
 - 工单：thread_id + reason
-- 退货单：每个订单同时最多一个 open 退货单（部分唯一索引）；M3 加 Approval 表时同样按订单约束
+- 退货单：每个订单同时最多一个 open 退货单（部分唯一索引）
+- 审批：thread_id + interrupt_id；每个订单同时最多一个 pending（部分唯一索引，D9）
 """
 
 from datetime import date, timedelta
@@ -42,6 +45,22 @@ CREATE TABLE IF NOT EXISTS biz.tickets (
     created_at  timestamptz NOT NULL DEFAULT now(),
     UNIQUE (thread_id, reason)
 );
+
+CREATE TABLE IF NOT EXISTS biz.approvals (
+    approval_id   text PRIMARY KEY,
+    thread_id     text NOT NULL,
+    interrupt_id  text NOT NULL,
+    order_id      text NOT NULL REFERENCES biz.orders,
+    reason        text NOT NULL,                     -- 用户的退货原因
+    description   text NOT NULL,                     -- 给主管看的一句话说明
+    status        text NOT NULL DEFAULT 'pending',   -- pending / approved / rejected / expired
+    note          text NOT NULL DEFAULT '',          -- 主管填的说明
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    expires_at    timestamptz NOT NULL,
+    decided_at    timestamptz,
+    UNIQUE (thread_id, interrupt_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS approvals_one_pending_per_order ON biz.approvals (order_id) WHERE status = 'pending';
 """
 
 # 签收天数相对「导入当天」计算，评测前重新导入，保证 1001 永远是签收 20 天
@@ -59,8 +78,7 @@ TIMEOUT_ORDER_ID = "1099"
 
 
 def connect() -> psycopg.Connection:
-    dsn = get_settings().database_url.replace("+psycopg", "")
-    return psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
+    return psycopg.connect(get_settings().psycopg_dsn, row_factory=dict_row, autocommit=True)
 
 
 def init_and_seed(today: date | None = None) -> None:
@@ -78,9 +96,9 @@ def init_and_seed(today: date | None = None) -> None:
 
 
 def reset_writes() -> None:
-    """评测前清掉退货单和工单，让每次评测从同一状态开始。"""
+    """评测前清掉退货单、工单和审批，让每次评测从同一状态开始。"""
     with connect() as conn:
-        conn.execute("TRUNCATE biz.rma, biz.tickets")
+        conn.execute("TRUNCATE biz.rma, biz.tickets, biz.approvals")
 
 
 if __name__ == "__main__":

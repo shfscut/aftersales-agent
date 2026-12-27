@@ -28,6 +28,7 @@ golden-check:
 
 seed-biz:
 	uv run python -m aftersales.biz.db
+	uv run python -m aftersales.checkpoint
 
 mcp:
 	uv run python -m aftersales.mcp_biz.server

@@ -178,3 +178,5 @@ stateDiagram-v2
 | D33 | M3 只做审批用得到的 HTTP 接口：建会话、发消息（SSE）、查消息、审批；其余接口和 `meta` 事件放 M5 | 原里程碑没写 API 归哪个阶段，审批依赖它 | — |
 | D34 | HITL 用 `batched` 模式，一次最多一个退货申请 | 中断发生在 `after_model`，不会被 `ToolFailureHandoff` 当成工具异常捕获；一个会话只有一条待审批 | 升级后默认改为 `per_call` |
 | D35 | agent 的槽位字段加 reducer（后写的生效，引用累加） | 模型一次调用多个工具时同一步写同一字段，原来会抛 `InvalidUpdateError` | — |
+| D36 | 审批表由 API / worker 直接读写，不做成 MCP 工具；`query_order` 只读出待审批状态 | 审批不是给模型调用的；模型需要知道「已有待审批」 | — |
+| D37 | checkpoint 表在 `make seed-biz` 里建，不在进程启动时建 | api 和 worker 同时启动会同时跑迁移 | 换成正式的迁移工具 |

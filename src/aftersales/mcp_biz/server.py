@@ -45,6 +45,10 @@ class BizService:
                 "SELECT rma_id, reason, created_at FROM biz.rma WHERE order_id = %s AND status = 'open'", (order_id,)
             )
             rma = await cur.fetchone()
+            cur = await conn.execute(
+                "SELECT reason, created_at FROM biz.approvals WHERE order_id = %s AND status = 'pending'", (order_id,)
+            )
+            pending = await cur.fetchone()
         return {
             "found": True,
             "order_id": order["order_id"],
@@ -53,6 +57,8 @@ class BizService:
             "paid_at": order["paid_at"].isoformat(),
             "delivered_at": order["delivered_at"].isoformat() if order["delivered_at"] else None,
             "open_rma": {"rma_id": rma["rma_id"], "reason": rma["reason"]} if rma else None,
+            "pending_return": {"reason": pending["reason"], "submitted_at": pending["created_at"].isoformat()}
+            if pending else None,
         }
 
     async def check_warranty(self, order_id: str, issue: str) -> dict:
@@ -103,7 +109,7 @@ def build_server(service: BizService, host: str = "127.0.0.1", port: int = 8765)
 
     @mcp.tool()
     async def query_order(order_id: str) -> dict:
-        """按订单号查询订单：产品、状态、付款和签收日期，以及该订单是否已有进行中的退货单。"""
+        """按订单号查询订单：产品、状态、付款和签收日期，以及该订单是否已有进行中的退货单（open_rma）或等待主管审批的退货申请（pending_return）。"""
         return await service.query_order(order_id)
 
     @mcp.tool()
@@ -126,7 +132,7 @@ def build_server(service: BizService, host: str = "127.0.0.1", port: int = 8765)
 
 def main() -> None:
     s = get_settings()
-    service = BizService(s.database_url.replace("+psycopg", ""))
+    service = BizService(s.psycopg_dsn)
     build_server(service, host=s.mcp_host, port=s.mcp_port).run(transport="streamable-http")
 
 

@@ -3,7 +3,8 @@
     uv run python scripts/chat.py                       # 交互式，同一个 thread 多轮
     uv run python scripts/chat.py "订单 1002 的耳机左耳没声音" "已经重置过了"   # 依次发送，跑完退出
     uv run python scripts/chat.py --quiet ...           # 只看回复，不打印轨迹
-    退货会停下等审批，这时扮演主管输入：/approve 或 /reject 原因
+    uv run python scripts/chat.py --thread cli-1234abcd # 接着之前的会话（会话存在 Postgres）
+    退货会停下等审批，这时扮演主管输入：/approve 或 /reject 原因（直接恢复图，不写审批表）
 
 前置：make up（Postgres）、make seed-biz、make mcp（另开终端）。
 """
@@ -15,10 +16,10 @@ import uuid
 import warnings
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from aftersales.app import build_app
+from aftersales.checkpoint import open_checkpointer
 
 # langgraph 序列化 context 时的类型提示警告，不影响运行
 warnings.filterwarnings("ignore", message="Pydantic serializer warnings")
@@ -97,10 +98,14 @@ async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("messages", nargs="*", help="依次发送的用户消息；不给就进入交互模式")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--thread", help="接着已有的会话")
     args = ap.parse_args()
+    async with open_checkpointer() as saver:
+        await chat(await build_app(checkpointer=saver), args)
 
-    app = await build_app(checkpointer=InMemorySaver())
-    thread_id = f"cli-{uuid.uuid4().hex[:8]}"
+
+async def chat(app, args) -> None:
+    thread_id = args.thread or f"cli-{uuid.uuid4().hex[:8]}"
     print(f"thread_id={thread_id}\n")
     if args.messages:
         for text in args.messages:

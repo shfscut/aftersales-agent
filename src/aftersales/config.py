@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     no_answer_threshold: float = 0.05
 
 
+    @property
+    def psycopg_dsn(self) -> str:
+        """psycopg 直连用；database_url 带 SQLAlchemy 的驱动后缀。"""
+        return self.database_url.replace("+psycopg", "")
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

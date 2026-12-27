@@ -28,6 +28,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.tools import BaseTool, tool
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from aftersales.biz.tickets import TicketService, tool_result_json
@@ -73,12 +74,13 @@ class AgentContext:
 
 
 # ---------- 进程内工具 ----------
+# runtime 不能写成 ToolRuntime[AgentContext, ...]：@tool 会让 pydantic 给它建 schema，遇到 TicketService（Protocol）会报错
 
 
 @tool(response_format="content_and_artifact")
-async def search_manual(query: str, runtime: ToolRuntime) -> tuple[str, list[dict]]:
+async def search_manual(query: str, runtime: ToolRuntime[Any, Any]) -> tuple[str, list[dict]]:
     """检索产品说明书和售后政策，返回相关段落。query 要包含产品名，例如「Nimbo Air X1 一侧没有声音」。"""
-    ctx = runtime.context
+    ctx: AgentContext = runtime.context
     docs = await ctx.retriever.ainvoke(query)
     docs = [d for d in docs if d.metadata.get("rerank_score", 1.0) >= ctx.no_answer_threshold]
     if not docs:
@@ -92,10 +94,10 @@ async def search_manual(query: str, runtime: ToolRuntime) -> tuple[str, list[dic
 
 
 @tool
-async def create_ticket(reason: str, summary: str, runtime: ToolRuntime) -> str:
+async def create_ticket(reason: str, summary: str, runtime: ToolRuntime[Any, Any]) -> str:
     """建转人工 / 售后申请工单。reason：return_request（退换货申请）或 user_request（用户要求转人工）；
     summary：一句话说明订单号、产品和问题。"""
-    ctx = runtime.context
+    ctx: AgentContext = runtime.context
     ticket_id = await ctx.tickets.create(ctx.thread_id, reason, summary)  # thread_id 由代码注入，不让模型填
     return json.dumps({"ticket_id": ticket_id} if ticket_id else {"error": "工单系统暂时不可用"}, ensure_ascii=False)
 
@@ -129,7 +131,7 @@ class ToolFailureHandoff(AgentMiddleware[AftersalesState, AgentContext]):
         })
 
     @hook_config(can_jump_to=["end"])
-    async def abefore_model(self, state: AftersalesState, runtime) -> dict[str, Any] | None:
+    async def abefore_model(self, state: AftersalesState, runtime: Runtime[AgentContext]) -> dict[str, Any] | None:
         failed = state.get("tool_failure")
         if not failed:
             return None

@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langchain_core.retrievers import BaseRetriever
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
@@ -24,6 +25,8 @@ from aftersales.graphs.aftersales import AgentContext
 from aftersales.graphs.product_qa import QAContext, build_product_qa_graph
 
 Route = Literal["product_qa", "aftersales", "out_of_scope"]
+# [State, Context, Input, Output]：只限定 context；输入带自定义槽位，用 Any 避免误报
+AftersalesAgent = CompiledStateGraph[Any, AgentContext, Any, Any]
 SLOTS = ("order_id", "product", "issue", "warranty")
 MAX_ROUTER_ATTEMPTS = 2
 ROUTER_HISTORY = 6  # 路由只看最近几条消息，够判断上下文又省 token
@@ -123,7 +126,7 @@ async def product_qa(state: AppState, runtime: Runtime[AppContext]) -> dict:
     return update
 
 
-def make_aftersales_node(agent):
+def make_aftersales_node(agent: AftersalesAgent):
     async def aftersales(state: AppState, runtime: Runtime[AppContext]) -> dict:
         ctx = runtime.context
         agent_ctx = AgentContext(thread_id=ctx.thread_id, tickets=ctx.tickets, retriever=ctx.retriever,
@@ -148,7 +151,7 @@ async def out_of_scope(state: AppState) -> dict:
 _qa_graph = build_product_qa_graph()
 
 
-def build_main_graph(agent, checkpointer=None):
+def build_main_graph(agent: AftersalesAgent, checkpointer=None):
     g = StateGraph(AppState, context_schema=AppContext)
     g.add_node(router)
     g.add_node(product_qa)

@@ -35,7 +35,7 @@
 ## 本地运行
 
 ```bash
-cp .env.example .env       # 填模型 key 和硅基流动 key
+cp .env.example .env       # 填模型 key 和硅基流动 key；LangSmith 追踪可选
 make up                    # Postgres(pgvector) + Redis
 uv sync
 make ingest                # 导入说明书

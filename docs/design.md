@@ -187,3 +187,4 @@ stateDiagram-v2
 | D42 | 队列只负责尽快，不负责不丢：`approvals.resumed_at` 记录是否已恢复，worker 每分钟把「已决定、未恢复」的重新入队 | 写库和入队不是一个事务，Redis 也可能丢数据；恢复是幂等的，重复入队没有影响 | — |
 | D43 | 审批过期、恢复重试用尽时，由代码建工单并写固定话术收尾，不经过模型 | 和 D22 一致；重试用尽常常就是模型不可用；不收尾会话会永远停在等审批 | — |
 | D44 | 恢复失败直接用同一个中断重试 | 已用实验和测试确认：LangGraph 从失败处继续，已执行的 `create_rma` 不会重跑 | — |
+| D45 | LangSmith 用 `LANGSMITH_AGENT_ID` + `LANGSMITH_AGENT_ENVIRONMENT` 定位，不用 `LANGSMITH_PROJECT`；测试默认关闭追踪 | 两种定位同时设置会冲突；假模型的单测不应该上报 | 部署到其他环境时改 `LANGSMITH_AGENT_ENVIRONMENT` |

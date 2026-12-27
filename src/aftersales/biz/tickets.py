@@ -50,7 +50,9 @@ class McpTicketService:
 
     async def create(self, thread_id: str, reason: str, summary: str) -> str | None:
         try:
-            out = await self.tool.ainvoke({"thread_id": thread_id, "reason": reason, "summary": summary})
+            # 审批过期等收尾在图外建工单，没有图的 config 可继承；显式带上 thread_id，追踪才能归到会话
+            out = await self.tool.ainvoke({"thread_id": thread_id, "reason": reason, "summary": summary},
+                                          config={"metadata": {"thread_id": thread_id}})
         except Exception:
             log.exception("create_ticket 失败 thread=%s reason=%s", thread_id, reason)
             return None

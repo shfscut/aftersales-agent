@@ -45,7 +45,8 @@ class App:
 
     @staticmethod
     def config(thread_id: str) -> dict:
-        return {"configurable": {"thread_id": thread_id}}
+        # LangGraph 会把 thread_id 带到每个子 run 的 metadata，LangSmith 按它把多轮归到一个会话
+        return {"configurable": {"thread_id": thread_id}, "run_name": "aftersales_turn"}
 
 
 async def build_app(checkpointer=None) -> App:

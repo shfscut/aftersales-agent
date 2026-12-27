@@ -1,6 +1,6 @@
 """售后 agent 评测：轨迹题 + 路由准确率。需要 Postgres、make ingest、make mcp 已启动。
 
-    uv run python evals/run_agent.py                # 轨迹 6 题 + 路由
+    uv run python evals/run_agent.py                # 轨迹 10 题 + 路由
     uv run python evals/run_agent.py --repeat 3     # 轨迹题跑 3 遍，看稳定性
     uv run python evals/run_agent.py --skip-router
 
@@ -11,18 +11,23 @@
     slots    ：state 槽位和期望一致（warranty.in_warranty 这种写法取嵌套字段）
     outcome  ：answered / handed_off；ticket_reason 指定时检查 biz.tickets 里确有这条工单
     reply_any：最终回复包含任一关键词
+    approval ：指定时必须停在审批前，且这时没有退货单；再按 approve / reject / expire 走完；没指定时不能停下
+    rma      ：结束时该订单有没有退货单
+轨迹题并发跑：每题每次用自己的订单副本（题目里的 1002 换成新号），互不影响，跑完只删自己的数据。
 路由（rag.jsonl 全部算 product_qa + router.jsonl）：准确率和混淆矩阵。
 """
 
 import argparse
 import asyncio
 import json
+import random
 import statistics
 import sys
 import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from agentevals.trajectory.match import create_trajectory_match_evaluator
 from langchain_core.callbacks import AsyncCallbackHandler, get_usage_metadata_callback
@@ -34,8 +39,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from aftersales.app import build_app  # noqa: E402
-from aftersales.biz.db import connect, init_and_seed, reset_writes  # noqa: E402
+from aftersales.biz.approvals import ApprovalStore  # noqa: E402
+from aftersales.biz.db import TIMEOUT_ORDER_ID, connect, init_and_seed  # noqa: E402
+from aftersales.config import get_settings  # noqa: E402
 from aftersales.graphs.main import router  # noqa: E402
+from aftersales.service import Conversations, PgThreads  # noqa: E402
 
 GOLDEN = ROOT / "evals/golden"
 RESULTS = ROOT / "evals/results"
@@ -110,13 +118,75 @@ def has_ticket(thread_id: str, reason: str) -> bool:
     return row is not None
 
 
+def clone_orders(case: dict) -> tuple[dict, list[str]]:
+    """把题目里的订单号换成新建的副本。1099 靠订单号触发超时，不能换。"""
+    text, clones = json.dumps(case, ensure_ascii=False), []
+    with connect() as conn:
+        for row in conn.execute("SELECT order_id FROM biz.orders WHERE user_id = 'u_demo'").fetchall():
+            oid = row["order_id"]
+            if oid == TIMEOUT_ORDER_ID or oid not in text:
+                continue
+            new = str(random.randint(10**8, 10**9 - 1))
+            conn.execute("""INSERT INTO biz.orders SELECT %s, 'u_eval', product, status, paid_at, delivered_at
+                            FROM biz.orders WHERE order_id = %s""", (new, oid))
+            text = text.replace(oid, new)
+            clones.append(new)
+    return json.loads(text), clones
+
+
+def has_rma(order_ids: list[str]) -> bool:
+    with connect() as conn:
+        return conn.execute("SELECT 1 FROM biz.rma WHERE order_id = ANY(%s)", (order_ids,)).fetchone() is not None
+
+
+def cleanup(order_ids: list[str], thread_ids: list[str]) -> None:
+    with connect() as conn:
+        for table in ("approvals", "rma", "orders"):
+            conn.execute(f"DELETE FROM biz.{table} WHERE order_id = ANY(%s)", (order_ids,))
+        conn.execute("DELETE FROM biz.tickets WHERE thread_id = ANY(%s)", (thread_ids,))
+
+
+async def decide(conv: Conversations, approval: dict, how: dict) -> None:
+    aid = approval["approval_id"]
+    if how["decision"] == "expire":
+        with connect() as conn:
+            conn.execute("UPDATE biz.approvals SET status = 'expired', decided_at = now() WHERE approval_id = %s", (aid,))
+    else:
+        await conv.approvals.decide(aid, approve=how["decision"] == "approve", note=how.get("note", ""))
+    await conv.resume_approval(aid)
+
+
 async def run_case(app, case, run_tag: str) -> dict:
+    case, orders = clone_orders(case)
     tid = f"eval-{case['id']}-{run_tag}"
-    routes, start, n_before, slow = [], time.monotonic(), 0, SlowSteps()
+    try:
+        return await _run_case(app, case, orders, tid)
+    finally:
+        cleanup(orders, [tid, f"{tid}-other"])
+
+
+async def _run_case(app, case, orders: list[str], tid: str) -> dict:
+    slow = SlowSteps()
+    dsn = get_settings().psycopg_dsn
+    # 和 API / worker 走同一段代码，只加上计时回调
+    timed = SimpleNamespace(graph=app.graph, context=app.context, tickets=app.tickets,
+                            config=lambda t: {**app.config(t), "callbacks": [slow]})
+    conv = Conversations(app=timed, approvals=ApprovalStore(dsn), threads=PgThreads(dsn))
+    if case.get("setup") == "pending_elsewhere":
+        await conv.approvals.create(thread_id=f"{tid}-other", interrupt_id="other", order_id=orders[0], reason="不想要了", description="")
+    routes, start, n_before, stopped_ok = [], time.monotonic(), 0, True
     with get_usage_metadata_callback() as usage:
-        for text in case["turns"]:
-            cfg = {**app.config(tid), "callbacks": [slow]}
-            out = await app.graph.ainvoke({"messages": [HumanMessage(text)]}, cfg, context=app.context(tid))
+        for i, text in enumerate(case["turns"]):
+            async for _ in conv.run_turn(tid, {"messages": [HumanMessage(text)]}):
+                pass
+            approval = await conv.pending(tid)
+            if i == len(case["turns"]) - 1 and "approval" in case:
+                stopped_ok = approval is not None and not has_rma(orders)
+                if approval:
+                    await decide(conv, approval, case["approval"])
+            else:
+                stopped_ok = stopped_ok and approval is None
+            out = (await app.graph.aget_state(app.config(tid))).values
             routes.append(out.get("route"))
             last_turn, n_before = out["messages"][n_before:], len(out["messages"])
     names = tool_names(last_turn)
@@ -128,6 +198,8 @@ async def run_case(app, case, run_tag: str) -> dict:
         "outcome": out.get("outcome") == case["outcome"]
         and (not case.get("ticket_reason") or has_ticket(tid, case["ticket_reason"])),
         "reply": any(k in out["messages"][-1].content for k in case["reply_any"]),
+        "approval": stopped_ok,
+        "rma": "rma" not in case or has_rma(orders) == case["rma"],
     }
     if "query_order" in names and "check_warranty" in names:
         checks["tools"] = checks["tools"] and names.index("query_order") < names.index("check_warranty")
@@ -159,10 +231,10 @@ async def eval_router(app) -> dict:
 def report(runs: list[list[dict]], router_res: dict | None) -> str:
     lines = []
     if runs:
-        lines += ["## 轨迹题", "", "| 轮次 | 通过率 | 工具轨迹 | 槽位 | p50 秒 | 平均 token |", "|---|---|---|---|---|---|"]
+        lines += ["## 轨迹题", "", "| 轮次 | 通过率 | 工具轨迹 | 槽位 | 审批停顿 | p50 秒 | 平均 token |", "|---|---|---|---|---|---|---|"]
     for i, rows in enumerate(runs, start=1):
         rate = lambda key: sum(r["checks"][key] for r in rows) / len(rows)  # noqa: E731
-        lines.append(f"| {i} | {sum(r['pass'] for r in rows) / len(rows):.2f} | {rate('tools'):.2f} | {rate('slots'):.2f} "
+        lines.append(f"| {i} | {sum(r['pass'] for r in rows) / len(rows):.2f} | {rate('tools'):.2f} | {rate('slots'):.2f} | {rate('approval'):.2f} "
                      f"| {statistics.median(r['seconds'] for r in rows):.1f} | {round(statistics.mean(r['tokens'] for r in rows))} |")
     if runs:
         lines += ["", "| 题 | 说明 | " + " | ".join(f"第 {i} 轮" for i in range(1, len(runs) + 1)) + " |",
@@ -191,16 +263,18 @@ async def main() -> None:
     init_and_seed()  # 签收天数相对今天重算
     app = await build_app(checkpointer=InMemorySaver())
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    runs = []
-    for i in range(args.repeat):
-        reset_writes()
-        rows = []
-        for case in load("aftersales.jsonl"):
+    sem = asyncio.Semaphore(6)
+    golden = load("aftersales.jsonl")
+
+    async def one(i: int, case: dict) -> dict:
+        async with sem:
             r = await run_case(app, case, f"{stamp}-{i}")
-            print(f"[{i + 1}] {r['id']} {'PASS' if r['pass'] else 'FAIL'} {r['tools_called']} {r['seconds']}s {r['slow_steps']}",
-                  flush=True)
-            rows.append(r)
-        runs.append(rows)
+        print(f"[{i + 1}] {r['id']} {'PASS' if r['pass'] else 'FAIL ' + str([k for k, v in r['checks'].items() if not v])} "
+              f"{r['tools_called']} {r['seconds']}s {r['slow_steps']}", flush=True)
+        return r
+
+    rows = await asyncio.gather(*(one(i, c) for i in range(args.repeat) for c in golden))
+    runs = [rows[k:k + len(golden)] for k in range(0, len(rows), len(golden))]
     router_res = None if args.skip_router else await eval_router(app)
     if router_res:
         print(f"router accuracy {router_res['accuracy']}")

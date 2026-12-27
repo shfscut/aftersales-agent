@@ -6,6 +6,7 @@
 import asyncio
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
@@ -74,11 +75,23 @@ def test_query_order_shows_pending_return(order):
     asyncio.run(go())
 
 
+def test_approved_but_not_yet_resumed_still_blocks_order(order):
+    async def go():
+        a = await create(order)
+        await store.decide(a["approval_id"], approve=True)
+        with pytest.raises(OrderBusy):
+            await create(order, thread="th_b")
+        await store.mark_resumed(a["approval_id"])
+        assert (await create(order, thread="th_b"))["status"] == "pending"
+    asyncio.run(go())
+
+
 def test_only_first_decision_wins(order):
     async def go():
         a = await create(order)
         out = await asyncio.gather(store.decide(a["approval_id"], approve=True), store.decide(a["approval_id"], approve=False))
         assert sum(o is not None for o in out) == 1
+        await store.mark_resumed(a["approval_id"])
         await create(order, thread="th_b")  # 已处理的不再占用订单
     asyncio.run(go())
 
@@ -90,6 +103,42 @@ def test_expired_approval_cannot_be_approved_and_expires_once(order):
         out = await asyncio.gather(store.expire_due(), store.expire_due())
         assert [r["approval_id"] for rows in out for r in rows].count(a["approval_id"]) == 1
         assert (await store.get(a["approval_id"]))["status"] == "expired"
+    asyncio.run(go())
+
+
+def test_sweep_requeues_expired_and_stuck_but_not_finished(order):
+    """用真实 Redis 的独立库（15），验证入队去重。"""
+    from arq import create_pool
+    from arq.connections import RedisSettings
+
+    from aftersales import worker
+
+    async def go():
+        redis = await create_pool(RedisSettings(database=15))
+        a = await create(order, expires_after=timedelta(seconds=-1))
+        key = f"resume:{a['approval_id']}"
+
+        async def queued():
+            return [j.job_id for j in await redis.queued_jobs()].count(key)
+
+        ctx = {"redis": redis, "conversations": SimpleNamespace(approvals=store)}
+        try:
+            await worker.sweep(ctx)
+            assert (await store.get(a["approval_id"]))["status"] == "expired" and await queued() == 1
+            with connect() as conn:  # 决定了很久还没恢复
+                conn.execute("UPDATE biz.approvals SET decided_at = now() - interval '1 hour' WHERE order_id = %s", (order,))
+            await worker.sweep(ctx)
+            assert await queued() == 1  # 已在队列里，不重复
+            await redis.delete("arq:queue", f"arq:job:{key}")  # 队列丢了
+            await worker.sweep(ctx)
+            assert await queued() == 1
+            await store.mark_resumed(a["approval_id"])
+            await redis.delete("arq:queue", f"arq:job:{key}")
+            await worker.sweep(ctx)
+            assert await queued() == 0
+        finally:
+            await redis.delete("arq:queue", f"arq:job:{key}")
+            await redis.aclose()
     asyncio.run(go())
 
 

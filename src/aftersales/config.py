@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
 
     database_url: str = "postgresql+psycopg://aftersales:aftersales@localhost:5432/aftersales"
+    redis_url: str = "redis://localhost:6379/0"
     chunk_table: str = "manual_chunks"
 
     # 业务工具 MCP server

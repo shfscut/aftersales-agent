@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS biz.approvals (
     decided_at    timestamptz,
     UNIQUE (thread_id, interrupt_id)
 );
+ALTER TABLE biz.approvals ADD COLUMN IF NOT EXISTS resumed_at timestamptz;   -- 会话已按决定恢复（或已转人工）
 CREATE UNIQUE INDEX IF NOT EXISTS approvals_one_pending_per_order ON biz.approvals (order_id) WHERE status = 'pending';
 """
 

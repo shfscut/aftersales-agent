@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from arq import Retry
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -19,6 +20,7 @@ from aftersales.biz.tickets import InMemoryTicketService
 from aftersales.graphs.aftersales import build_aftersales_agent
 from aftersales.graphs.main import AppContext, build_main_graph
 from aftersales.service import Conversations, PgThreads, _status
+from aftersales.worker import resume_approval
 from tests import fakes
 from tests.fakes import FakeRetriever, InMemoryApprovalStore, InMemoryThreads, call, fake_mcp_tools, scripted
 
@@ -28,6 +30,7 @@ AUTH = {"Authorization": "Bearer secret"}
 class World:
     def __init__(self, order_id, approvals, threads):
         self.order_id, self.approvals, self.threads = order_id, approvals, threads
+        self.tickets = InMemoryTicketService()
         self.saver, self.calls, self.queue, self.slow = InMemorySaver(), [], [], set()
         self.reply()
 
@@ -36,17 +39,18 @@ class World:
         agent = build_aftersales_agent(scripted(*messages), fake_mcp_tools(slow=self.slow, calls=self.calls),
                                        tool_timeout_s=timeout)
         app = SimpleNamespace(
+            tickets=self.tickets,
             graph=build_main_graph(agent, checkpointer=self.saver),
             config=lambda tid: {"configurable": {"thread_id": tid}},
             context=lambda tid: AppContext(thread_id=tid, router_llm=None, qa_llm=None, retriever=FakeRetriever(),
-                                           tickets=InMemoryTicketService()))
+                                           tickets=self.tickets))
         self.conv = Conversations(app=app, approvals=self.approvals, threads=self.threads)
 
         async def enqueue(approval_id):
             self.queue.append(approval_id)
 
         self.http = httpx.AsyncClient(base_url="http://t", transport=httpx.ASGITransport(
-            create_api(self.conv, supervisor_token="secret", enqueue_resume=enqueue)))
+            create_api(self.conv, supervisor_token="secret", enqueue=enqueue)))
 
     def rma(self):
         return AIMessage("", tool_calls=[call("create_rma", {"order_id": self.order_id, "reason": "不想要了"})])
@@ -100,7 +104,13 @@ def w(request, monkeypatch):
     threads.create = tracked
     with connect() as conn:
         conn.execute("INSERT INTO biz.orders VALUES (%s, 'u_test', 'Nimbo Pro', 'delivered', current_date, current_date)", (oid,))
-        yield World(oid, ApprovalStore(dsn), threads)
+        store = ApprovalStore(dsn)
+
+        async def expire(approval_id):
+            conn.execute("UPDATE biz.approvals SET status = 'expired', decided_at = now() WHERE approval_id = %s", (approval_id,))
+
+        store.expire = expire
+        yield World(oid, store, threads)
         conn.execute("DELETE FROM biz.approvals WHERE order_id = %s", (oid,))
         conn.execute("DELETE FROM biz.orders WHERE order_id = %s", (oid,))
         conn.execute("DELETE FROM biz.threads WHERE thread_id = ANY(%s)", (created,))
@@ -143,7 +153,7 @@ def test_s3_return_waits_then_approve_resumes(w):
         assert w.queue == [aid] and "create_rma" not in w.calls
         assert await w.conv.resume_approval(aid) is True
         assert await w.conv.resume_approval(aid) is False  # 队列重复投递
-        assert w.calls.count("create_rma") == 1
+        assert w.calls.count("create_rma") == 1 and (await w.approvals.get(aid))["resumed_at"]
         history = (await w.http.get(f"/threads/{tid}/messages")).json()
         assert history["status"] == "active" and history["messages"][-1]["text"] == "退货单已建好"
     asyncio.run(go())
@@ -210,6 +220,61 @@ def test_one_turn_at_a_time_and_lock_is_released(w):
         assert (await first)[0].status_code == 200
         w.reply(AIMessage("好的"))
         assert (await w.send(tid))[0].status_code == 200
+    asyncio.run(go())
+
+
+def test_expired_approval_hands_off_without_model(w):
+    async def go():
+        tid, aid = await w.ask_return()
+        await w.approvals.expire(aid)
+        w.reply()  # 模型一次都不能被调用
+        assert await w.conv.resume_approval(aid) is True
+        history = (await w.http.get(f"/threads/{tid}/messages")).json()
+        ticket = w.tickets.tickets[(tid, "approval_expired")]
+        assert history["status"] == "handed_off" and ticket["ticket_id"] in history["messages"][-1]["text"]
+        assert w.order_id in ticket["summary"] and "create_rma" not in w.calls
+        w.reply(AIMessage("好的"))
+        assert (await w.send(tid))[0].status_code == 200  # 会话没有卡死
+    asyncio.run(go())
+
+
+def test_worker_retries_from_failure_point_then_succeeds(w):
+    async def go():
+        tid, aid = await w.ask_return()
+        await w.decide(aid, "approve")
+        w.reply()  # 退货单建好之后，模型报错
+        with pytest.raises(Retry) as e:
+            await resume_approval({"conversations": w.conv, "job_try": 1}, aid)
+        assert e.value.defer_score == 5000 and (await w.approvals.get(aid))["resumed_at"] is None
+        w.reply(AIMessage("退货单已建好"))
+        assert await resume_approval({"conversations": w.conv, "job_try": 2}, aid) == "resumed"
+        assert w.calls.count("create_rma") == 1
+    asyncio.run(go())
+
+
+def test_worker_gives_up_with_ticket_after_retries(w):
+    async def go():
+        tid, aid = await w.ask_return()
+        await w.decide(aid, "approve")
+        w.reply()
+        assert await resume_approval({"conversations": w.conv, "job_try": 4}, aid) == "gave_up"
+        history = (await w.http.get(f"/threads/{tid}/messages")).json()
+        assert history["status"] == "handed_off" and "请核对" in w.tickets.tickets[(tid, "resume_failed")]["summary"]
+        assert await resume_approval({"conversations": w.conv, "job_try": 1}, aid) == "already_resumed"
+    asyncio.run(go())
+
+
+def test_decision_survives_queue_outage(w):
+    async def go():
+        _, aid = await w.ask_return()
+
+        async def broken(_):
+            raise ConnectionError("redis down")
+
+        http = httpx.AsyncClient(base_url="http://t", transport=httpx.ASGITransport(
+            create_api(w.conv, supervisor_token="secret", enqueue=broken)))
+        r = await http.post(f"/approvals/{aid}/decision", json={"decision": "approve"}, headers=AUTH)
+        assert r.status_code == 200 and (await w.approvals.get(aid))["status"] == "approved"
     asyncio.run(go())
 
 

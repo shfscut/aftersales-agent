@@ -129,7 +129,7 @@ class InMemoryApprovalStore:
             raise OrderBusy(order_id)
         aid = f"ap_{len(self.rows) + 1}"
         self.rows[aid] = {"approval_id": aid, "thread_id": thread_id, "interrupt_id": interrupt_id, "order_id": order_id,
-                          "reason": reason, "description": description, "status": "pending", "note": ""}
+                          "reason": reason, "description": description, "status": "pending", "note": "", "resumed_at": None}
         return self.rows[aid]
 
     async def get(self, approval_id):
@@ -145,6 +145,12 @@ class InMemoryApprovalStore:
         r |= {"status": "approved" if approve else "rejected", "note": note}
         return r
 
+    async def expire(self, approval_id):
+        self.rows[approval_id]["status"] = "expired"
+
+    async def mark_resumed(self, approval_id):
+        self.rows[approval_id]["resumed_at"] = "now"
+
 
 class InMemoryThreads:
     def __init__(self):
@@ -158,7 +164,7 @@ class InMemoryThreads:
         return thread_id in self.ids
 
     @asynccontextmanager
-    async def lock(self, thread_id):
+    async def lock(self, thread_id, wait_s=0):
         if thread_id in self.locked:
             raise ThreadBusy(thread_id)
         self.locked.add(thread_id)

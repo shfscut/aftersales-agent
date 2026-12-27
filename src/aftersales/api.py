@@ -6,7 +6,6 @@
 审批接口要带主管令牌：Authorization: Bearer <SUPERVISOR_TOKEN>（D32）。
 """
 
-import asyncio
 import json
 import logging
 import secrets
@@ -15,6 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 import uvicorn
+from arq import create_pool
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from langchain_core.messages import HumanMessage
@@ -26,6 +26,7 @@ from aftersales.biz.approvals import ApprovalStore
 from aftersales.checkpoint import open_checkpointer
 from aftersales.config import get_settings
 from aftersales.service import Conversations, PgThreads, ThreadBusy
+from aftersales.worker import enqueue_resume, redis_settings
 
 log = logging.getLogger(__name__)
 
@@ -46,30 +47,11 @@ def approval_out(a: dict) -> dict:
     return {k: v for k, v in a.items() if k != "interrupt_id"}
 
 
-class InProcessResume:
-    """决定之后在 API 进程里后台恢复会话。第 4 步换成 Redis 队列 + worker。"""
-
-    def __init__(self, conversations: Conversations):
-        self.conversations = conversations
-        self.tasks: set[asyncio.Task] = set()
-
-    async def __call__(self, approval_id: str) -> None:
-        task = asyncio.create_task(self._run(approval_id))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
-
-    async def _run(self, approval_id: str) -> None:
-        try:
-            await self.conversations.resume_approval(approval_id)
-        except Exception:
-            log.exception("恢复会话失败 approval=%s", approval_id)
-
-
 def create_api(conversations: Conversations | None = None, *, supervisor_token: str = "",
-               enqueue_resume: Callable[[str], Awaitable[None]] | None = None, lifespan=None) -> FastAPI:
+               enqueue: Callable[[str], Awaitable[None]] | None = None, lifespan=None) -> FastAPI:
     api = FastAPI(title="Nimbo 售后客服", lifespan=lifespan)
     api.state.conversations = conversations
-    api.state.enqueue_resume = enqueue_resume
+    api.state.enqueue = enqueue
 
     def get_conversations(request: Request) -> Conversations:
         return request.app.state.conversations
@@ -131,7 +113,10 @@ def create_api(conversations: Conversations | None = None, *, supervisor_token: 
             if await conv.approvals.get(approval_id) is None:
                 raise HTTPException(404, "没有这条审批")
             raise HTTPException(409, "这条审批已经处理过，或已过期")
-        await request.app.state.enqueue_resume(approval_id)
+        try:
+            await request.app.state.enqueue(approval_id)
+        except Exception:  # 决定已经写库，入队失败不影响结果：worker 的 sweep 会补上
+            log.exception("入队失败，等 sweep 补上 approval=%s", approval_id)
         return approval_out(approval)
 
     return api
@@ -144,9 +129,10 @@ async def lifespan(api: FastAPI):
         conv = Conversations(app=await build_app(checkpointer=saver), approvals=ApprovalStore(s.psycopg_dsn),
                              threads=PgThreads(s.psycopg_dsn))
         api.state.conversations = conv
-        api.state.enqueue_resume = resume = InProcessResume(conv)
+        redis = await create_pool(redis_settings())
+        api.state.enqueue = lambda approval_id: enqueue_resume(redis, approval_id)
         yield
-        await asyncio.gather(*resume.tasks)
+        await redis.aclose()
 
 
 def main() -> None:

@@ -4,7 +4,9 @@
 同一会话同一时间只能有一轮在跑，用 Postgres 会话级锁保证，api 和 worker 两个进程都遵守。
 """
 
+import asyncio
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,6 +22,8 @@ from aftersales.biz.approvals import OrderBusy
 log = logging.getLogger(__name__)
 
 ORDER_BUSY_TEXT = "没有提交：这个订单已经有等待审批的退货申请，或进行中的退货单，不能重复提交。"
+EXPIRED_TEXT = "抱歉，你的退货申请超过 24 小时没有审批，这次没有办成。已经帮你转人工客服，工单号 {ticket_id}，客服会尽快联系你。"
+RESUME_FAILED_TEXT = "抱歉，退货申请的审批结果处理时出了问题。已经帮你转人工客服，工单号 {ticket_id}，客服会核对后联系你。"
 # create_rma 要等审批，模型提出调用时并没有开始执行，不发 tool_start
 APPROVAL_TOOLS = {"create_rma"}
 HANDED_OFF = {"handed_off", "no_answer"}  # 工具故障、说明书答不上来，都已建工单
@@ -50,12 +54,17 @@ class PgThreads:
             return await cur.fetchone() is not None
 
     @asynccontextmanager
-    async def lock(self, thread_id: str) -> AsyncIterator[None]:
-        """拿不到锁立刻抛 ThreadBusy。锁跟着连接走，进程崩溃时自动释放。"""
+    async def lock(self, thread_id: str, wait_s: float = 0) -> AsyncIterator[None]:
+        """等 wait_s 秒仍拿不到锁就抛 ThreadBusy。锁跟着连接走，进程崩溃时自动释放。"""
+        deadline = time.monotonic() + wait_s
         async with await self._conn() as conn:
-            cur = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
-            if not (await cur.fetchone())[0]:
-                raise ThreadBusy(thread_id)
+            while True:
+                cur = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
+                if (await cur.fetchone())[0]:
+                    break
+                if time.monotonic() >= deadline:
+                    raise ThreadBusy(thread_id)
+                await asyncio.sleep(0.2)
             yield
 
 
@@ -143,21 +152,57 @@ class Conversations:
         async for _ in self.run_turn(thread_id, _resume(interrupt_id, {"type": "reject", "message": ORDER_BUSY_TEXT})):
             pass
 
-    async def resume_approval(self, approval_id: str) -> bool:
-        """按主管的决定恢复会话。已经恢复过（重复投递）时什么都不做，返回 False。"""
-        approval = await self.approvals.get(approval_id)
-        if approval is None or approval["status"] not in ("approved", "rejected"):
-            raise ValueError(f"审批 {approval_id} 还没有决定")
-        thread_id = approval["thread_id"]
-        async with self.threads.lock(thread_id):
-            state = await self._state(thread_id)
-            if approval["interrupt_id"] not in [i.id for i in state.interrupts]:
+    async def resume_approval(self, approval_id: str, *, lock_wait_s: float = 0) -> bool:
+        """按审批结果恢复会话。已经恢复过（重复投递）时什么都不做，返回 False。
+
+        中途失败会抛异常，会话仍停在同一个中断上：再调一次会从失败处继续，已执行的工具不会重跑。
+        """
+        approval = await self._decided(approval_id)
+        async with self.threads.lock(approval["thread_id"], wait_s=lock_wait_s):
+            if not await self._is_waiting(approval):
+                await self.approvals.mark_resumed(approval_id)
                 return False
+            if approval["status"] == "expired":
+                await self._close(approval, "approval_expired", "审批超过 24 小时没有处理", EXPIRED_TEXT)
+                return True
             decision = {"type": "approve"} if approval["status"] == "approved" else {
                 "type": "reject", "message": f"主管拒绝：{approval['note'] or '未说明原因'}"}
-            async for _ in self.run_turn(thread_id, _resume(approval["interrupt_id"], decision)):
+            async for _ in self.run_turn(approval["thread_id"], _resume(approval["interrupt_id"], decision)):
                 pass
+            await self.approvals.mark_resumed(approval_id)
         return True
+
+    async def give_up(self, approval_id: str, *, lock_wait_s: float = 0) -> None:
+        """恢复一直失败：代码建工单并收尾，不能让会话永远停在等审批。"""
+        approval = await self._decided(approval_id)
+        async with self.threads.lock(approval["thread_id"], wait_s=lock_wait_s):
+            if await self._is_waiting(approval):
+                result = "已批准，可能已建退货单，请核对" if approval["status"] == "approved" else "未批准"
+                await self._close(approval, "resume_failed", f"审批结果（{result}）处理失败", RESUME_FAILED_TEXT)
+
+    async def _decided(self, approval_id: str) -> dict:
+        approval = await self.approvals.get(approval_id)
+        if approval is None or approval["status"] == "pending":
+            raise ValueError(f"审批 {approval_id} 还没有决定")
+        return approval
+
+    async def _is_waiting(self, approval: dict) -> bool:
+        state = await self._state(approval["thread_id"])
+        return approval["interrupt_id"] in [i.id for i in state.interrupts]
+
+    async def _close(self, approval: dict, reason: str, why: str, text: str) -> None:
+        """不经过模型：建工单、写固定话术，把停住的 aftersales 节点标记为已完成。"""
+        thread_id = approval["thread_id"]
+        summary = f"{why}；订单号 {approval['order_id']}；退货原因：{approval['reason']}"
+        ticket_id = await self.app.tickets.create(thread_id, reason, summary)
+        if ticket_id is None:
+            raise RuntimeError("建工单失败")  # 不收尾，等下一次重试或 sweep
+        await self.app.graph.aupdate_state(
+            self.app.config(thread_id),
+            {"messages": [AIMessage(text.format(ticket_id=ticket_id))], "ticket_id": ticket_id, "outcome": "handed_off",
+             "order_id": approval["order_id"], "citations": []},
+            as_node="aftersales")
+        await self.approvals.mark_resumed(approval["approval_id"])
 
     async def history(self, thread_id: str) -> dict:
         state = await self._state(thread_id)

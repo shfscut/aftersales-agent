@@ -33,6 +33,8 @@ class ApprovalStore:
                 """INSERT INTO biz.approvals (approval_id, thread_id, interrupt_id, order_id, reason, description, expires_at)
                    SELECT %(id)s, %(thread)s, %(interrupt)s, %(order)s, %(reason)s, %(description)s, now() + %(ttl)s
                    WHERE NOT EXISTS (SELECT 1 FROM biz.rma WHERE order_id = %(order)s AND status = 'open')
+                     AND NOT EXISTS (SELECT 1 FROM biz.approvals  -- 已批准、退货单还没建好
+                                     WHERE order_id = %(order)s AND status = 'approved' AND resumed_at IS NULL)
                    ON CONFLICT DO NOTHING RETURNING *""",
                 {"id": f"ap_{uuid.uuid4().hex[:8]}", "thread": thread_id, "interrupt": interrupt_id, "order": order_id,
                  "reason": reason, "description": description, "ttl": expires_after},
@@ -71,4 +73,16 @@ class ApprovalStore:
             cur = await conn.execute(
                 """UPDATE biz.approvals SET status = 'expired', decided_at = now()
                    WHERE status = 'pending' AND expires_at <= now() RETURNING *""")
+            return await cur.fetchall()
+
+    async def mark_resumed(self, approval_id: str) -> None:
+        async with await self._conn() as conn:
+            await conn.execute("UPDATE biz.approvals SET resumed_at = now() WHERE approval_id = %s", (approval_id,))
+
+    async def list_unresumed(self, older_than: timedelta) -> list[dict]:
+        """已经有决定、但会话还没恢复的：入队丢了，或 worker 中途崩溃。"""
+        async with await self._conn() as conn:
+            cur = await conn.execute(
+                """SELECT * FROM biz.approvals
+                   WHERE status <> 'pending' AND resumed_at IS NULL AND decided_at < now() - %s""", (older_than,))
             return await cur.fetchall()

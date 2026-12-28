@@ -2,37 +2,46 @@
 
 import asyncio
 
+import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import RunnableLambda
 
 from aftersales.biz.tickets import InMemoryTicketService
-from aftersales.graphs.product_qa import Answer, QAContext, build_product_qa_graph
+from aftersales.graphs.product_qa import Answer, QAContext, SubQuestions, build_product_qa_graph, products_to_compare
 
 
 class FakeRetriever(BaseRetriever):
     docs: list[Document]
+    by_query: dict[str, list[Document]] = {}  # 按问题返回；没写的问题返回 docs
     seen: list[str] = []
 
     def _get_relevant_documents(self, query, *, run_manager):
         self.seen.append(query)
-        return self.docs
+        return self.by_query.get(query, self.docs)
 
 
 class FakeLLM:
-    """只实现图用到的两个接口：invoke（改写 query）和 with_structured_output（生成答案）。"""
+    """只实现图用到的两个接口：invoke（改写 query）和 with_structured_output（拆子问题、生成答案）。"""
 
-    def __init__(self, answer: Answer | None = None, rewrite: str = "改写后的问题"):
+    def __init__(self, answer: Answer | None = None, rewrite: str = "改写后的问题",
+                 split: SubQuestions | Exception | None = None):
         self.answer = answer
         self.rewrite = rewrite
-        self.generate_calls = 0
+        self.split = split
+        self.generate_calls = self.split_calls = 0
 
     def invoke(self, _messages, config=None):
         return AIMessage(self.rewrite)
 
     def with_structured_output(self, schema, **_):
         def run(_):
+            if schema is SubQuestions:
+                self.split_calls += 1
+                if isinstance(self.split, Exception):
+                    raise self.split
+                return self.split
             self.generate_calls += 1
             return self.answer
 
@@ -47,9 +56,9 @@ def doc(i, text, score, page=1, doc_id="nimbo-swim-x2", section="9. 防水说明
     )
 
 
-def run(llm, docs, messages, thread_id="th_1"):
+def run(llm, docs, messages, thread_id="th_1", by_query=None):
     tickets = InMemoryTicketService()
-    retriever = FakeRetriever(docs=docs)
+    retriever = FakeRetriever(docs=docs, by_query=by_query or {})
     ctx = QAContext(retriever=retriever, llm=llm, tickets=tickets, thread_id=thread_id, no_answer_threshold=0.3)
     out = asyncio.run(build_product_qa_graph().ainvoke({"messages": messages}, context=ctx))
     return out, tickets, retriever
@@ -124,3 +133,82 @@ def test_s5_structured_output_always_missing_falls_back_to_ticket():
     llm = FakeLLM(None)
     out, tickets, _ = run(llm, [doc(1, "x", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
     assert out["outcome"] == "no_answer" and len(tickets.tickets) == 1
+
+
+# ---------- 跨产品比较 ----------
+
+COMPARE, X1Q, X2Q = "X1 和 X2 哪个更轻？", "X1 有多重？", "X2 有多重？"
+SPLIT = SubQuestions(questions=[X1Q, X2Q])
+
+
+def comparing(split=SPLIT, **kw):
+    return FakeLLM(Answer(answerable=True, answer="X1 更轻。", cited=[1, 3]), split=split, **kw)
+
+
+@pytest.mark.parametrize(("q", "expected"), [
+    (COMPARE, {"x1", "x2"}),
+    ("Nimbo Air X1 比 nimbo pro 重吗", {"x1", "pro"}),
+    ("三款耳机哪个防水等级最高？", {"x1", "x2", "pro"}),
+    ("X1 和 Pro 哪款更轻？", {"x1", "pro"}),
+    ("X2 能游泳戴吗？", set()),
+    ("X1 是哪款充电头？", set()),
+    ("充电线坏了保修多久？", set()),
+])
+def test_products_to_compare(q, expected):
+    assert products_to_compare(q) == expected
+
+
+def test_compare_retrieves_each_product_and_merges_without_duplicates():
+    by_query = {X1Q: [doc(1, "X1 26 克", 0.8), doc(9, "两款都有", 0.4)], X2Q: [doc(2, "X2 29 克", 0.8), doc(9, "两款都有", 0.35)]}
+    out, _, retriever = run(comparing(), [], [HumanMessage(COMPARE)], by_query=by_query)
+    assert sorted(retriever.seen) == [X1Q, X2Q]
+    assert [d.id for d in out["docs"]] == ["c1", "c9", "c2"]
+    assert out["outcome"] == "answered"
+    assert [c["chunk_id"] for c in out["citations"]] == ["c1", "c2"]
+
+
+@pytest.mark.parametrize("x2_docs", [[doc(2, "无关", 0.1)], []])
+def test_compare_refuses_when_one_product_has_no_evidence(x2_docs):
+    llm = comparing()
+    out, tickets, _ = run(llm, [], [HumanMessage(COMPARE)], by_query={X1Q: [doc(1, "X1 26 克", 0.8)], X2Q: x2_docs})
+    assert out["outcome"] == "no_answer" and llm.generate_calls == 0
+    assert tickets.tickets[("th_1", "no_answer")]["summary"] == COMPARE
+
+
+@pytest.mark.parametrize("split", [
+    None,
+    TimeoutError(),
+    SubQuestions(questions=[]),
+    SubQuestions(questions=[X1Q]),
+    SubQuestions(questions=[X1Q, "X1 多少克？"]),  # 漏了 X2
+    SubQuestions(questions=[X1Q, COMPARE]),  # 有一个问了两款
+    SubQuestions(questions=[X1Q, X2Q, "X1 多大？", "X2 多大？"]),
+])
+def test_bad_split_falls_back_to_original_question(split):
+    llm = comparing(split)
+    out, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
+    assert llm.split_calls == 1 and retriever.seen == [COMPARE] and out["outcome"] == "answered"
+
+
+def test_three_products_split_into_two_falls_back():
+    q = "三款耳机哪个防水等级最高？"
+    _, _, retriever = run(comparing(), [doc(1, "x", 0.9)], [HumanMessage(q)])
+    assert retriever.seen == [q]
+
+
+def test_phone_model_named_pro_is_not_split():
+    q = "X1 能连 iPhone 15 Pro 吗？"
+    out, _, retriever = run(comparing(SubQuestions(questions=[])), [doc(1, "x", 0.9)], [HumanMessage(q)])
+    assert retriever.seen == [q] and out["outcome"] == "answered"
+
+
+def test_ordinary_question_does_not_call_split():
+    llm = comparing()
+    run(llm, [doc(1, "x", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
+    assert llm.split_calls == 0
+
+
+def test_follow_up_is_split_from_the_rewritten_question():
+    history = [HumanMessage("X1 有多重"), AIMessage("26 克"), HumanMessage("那和 X2 比呢")]
+    _, _, retriever = run(comparing(rewrite=COMPARE), [doc(1, "x", 0.9)], history)
+    assert sorted(retriever.seen) == [X1Q, X2Q]

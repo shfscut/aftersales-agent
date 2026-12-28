@@ -1,13 +1,17 @@
-"""产品问答子图：改写 query → 检索 → 阈值闸门 → 生成带引用的答案 / 拒答并建工单。
+"""产品问答子图：改写 query → 比较题拆成子问题 → 检索 → 阈值闸门 → 生成带引用的答案 / 拒答并建工单。
 
-    START → rewrite → retrieve ─┬─(最高分 < 阈值)─────────────→ no_answer → END
-                                └─→ generate ─┬─(answerable)──→ END
-                                              └─(不可回答)────→ no_answer → END
+    START → rewrite → split → retrieve ─┬─(有一个子问题的最高分 < 阈值)─→ no_answer → END
+                                        └─→ generate ─┬─(answerable)──→ END
+                                                      └─(不可回答)────→ no_answer → END
+
+split 平时什么都不做；问题在比较多款产品时，每款拆一个子问题，分别检索、分别过闸门。
 
 依赖（检索器、模型、工单服务）通过 LangGraph 的 context_schema 在调用时注入，
 图本身不持有任何外部连接，测试时直接换成假的。no_answer 节点是异步的（工单走 MCP），整图用 ainvoke 调用。
 """
 
+import logging
+import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -21,7 +25,13 @@ from pydantic import BaseModel, Field
 
 from aftersales.biz.tickets import TicketService
 
+log = logging.getLogger(__name__)
+
 MAX_PARSE_ATTEMPTS = 2
+
+PRODUCTS = {"x1", "x2", "pro"}
+_PRODUCT_RE = re.compile(r"(?<![a-z0-9])(?:x1|x2|pro)(?![a-z0-9])", re.I)
+_ALL_PRODUCTS_RE = re.compile(r"三款|哪款|哪一款|哪几款|每款")
 
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
 NO_ANSWER_TEXT_NO_TICKET = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。转人工系统暂时不可用，请稍后再试或拨打客服热线。"
@@ -34,6 +44,11 @@ REWRITE_MEMORY = """
 
 REWRITE_EARLIER = """
 更早的对话摘要，只用来看懂指代：{earlier}"""
+SPLIT_PROMPT = """Nimbo 有三款耳机：Nimbo Air X1、Nimbo Swim X2、Nimbo Pro。
+用户的问题可能要比较其中几款。需要比较时，拆成 2 到 3 个子问题：每款产品一个，只问这一款，
+直接问要比较的那一项，不要带「哪个更」「比」这类说法。
+例：「X1 和 X2 哪个更轻」→「X1 有多重？」「X2 有多重？」
+不是在比较这几款产品时（例如 Pro 指的是手机型号），questions 留空。"""
 ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资料回答用户问题，按顺序填写：
 1. quote：先从资料里摘出能回答问题的原文（可以是表格里的一行）；找不到就留空。
 2. answer：根据摘出的原文，用简洁的中文回答；不要提「资料」「编号」等字眼。
@@ -59,10 +74,16 @@ class Answer(BaseModel):
     cited: list[int] = Field(default_factory=list, description="quote 所在资料的编号，从 1 开始")
 
 
+class SubQuestions(BaseModel):
+    questions: list[str] = Field(default_factory=list, description="每款产品一个子问题；不需要拆就留空")
+
+
 class QAState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     query: str
-    docs: list[Document]
+    queries: list[str]  # 实际检索的问题：平时就是 query，比较题是每款产品一个
+    groups: list[list[Document]]  # 每个检索问题各自查到的资料
+    docs: list[Document]  # 合并去重后的资料
     citations: list[dict]
     outcome: Literal["answered", "no_answer"]
     ticket_id: str | None
@@ -95,16 +116,59 @@ def rewrite(state: QAState, runtime: Runtime[QAContext]) -> dict:
     return {"query": msg.content.strip() or question}
 
 
+def products_in(text: str) -> set[str]:
+    return {m.lower() for m in _PRODUCT_RE.findall(text)}
+
+
+def products_to_compare(query: str) -> set[str]:
+    """问题可能在比较哪几款；不像比较题就返回空。"""
+    named = products_in(query)
+    if len(named) >= 2:
+        return named
+    return set(PRODUCTS) if not named and _ALL_PRODUCTS_RE.search(query) else set()
+
+
+def _covers(questions: list[str], products: set[str]) -> bool:
+    """每个子问题只问一款，并且要比较的每一款都问到了。漏掉一款，闸门就发现不了它缺资料。"""
+    asked = [products_in(q) for q in questions]
+    return 2 <= len(questions) <= 3 and all(len(a) == 1 for a in asked) and set().union(*asked) == products
+
+
+def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
+    query = state["query"]
+    products = products_to_compare(query)
+    if not products:
+        return {"queries": [query]}
+    llm = runtime.context.llm.with_structured_output(SubQuestions, method="function_calling")
+    try:
+        out: SubQuestions | None = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
+    except Exception as e:
+        log.warning("拆分比较题失败，按原问题检索：%r", e)
+        return {"queries": [query]}
+    questions = out.questions if out else []
+    return {"queries": questions if _covers(questions, products) else [query]}
+
+
 def retrieve(state: QAState, runtime: Runtime[QAContext]) -> dict:
-    return {"docs": runtime.context.retriever.invoke(state["query"])}
+    groups = runtime.context.retriever.batch(state["queries"])
+    merged: dict[str | None, Document] = {}
+    for d in (d for g in groups for d in g):
+        merged.setdefault(d.id, d)
+    return {"groups": groups, "docs": list(merged.values())}
+
+
+def _has_evidence(docs: list[Document], threshold: float) -> bool:
+    scores = [d.metadata["rerank_score"] for d in docs if "rerank_score" in d.metadata]
+    return bool(docs) and (not scores or max(scores) >= threshold)
 
 
 def gate(state: QAState, runtime: Runtime[QAContext]) -> Literal["generate", "no_answer"]:
-    """确定性闸门：rerank 最高分低于阈值直接拒答，不交给模型判断。没有 rerank 分数时不拦。"""
-    scores = [d.metadata["rerank_score"] for d in state["docs"] if "rerank_score" in d.metadata]
-    if not state["docs"] or (scores and max(scores) < runtime.context.no_answer_threshold):
-        return "no_answer"
-    return "generate"
+    """确定性闸门：rerank 最高分低于阈值直接拒答，不交给模型判断。没有 rerank 分数时不拦。
+
+    比较题每一款都要过，否则模型会拿一半的数据下结论。
+    """
+    threshold = runtime.context.no_answer_threshold
+    return "generate" if all(_has_evidence(g, threshold) for g in state["groups"]) else "no_answer"
 
 
 def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
@@ -153,11 +217,13 @@ async def no_answer(state: QAState, runtime: Runtime[QAContext]) -> dict:
 def build_product_qa_graph():
     g = StateGraph(QAState, context_schema=QAContext)
     g.add_node(rewrite)
+    g.add_node(split)
     g.add_node(retrieve)
     g.add_node(generate)
     g.add_node(no_answer)
     g.add_edge(START, "rewrite")
-    g.add_edge("rewrite", "retrieve")
+    g.add_edge("rewrite", "split")
+    g.add_edge("split", "retrieve")
     g.add_conditional_edges("retrieve", gate)
     g.add_conditional_edges("generate", after_generate)
     g.add_edge("no_answer", END)

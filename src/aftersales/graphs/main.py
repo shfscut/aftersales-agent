@@ -118,7 +118,7 @@ def _earlier(state: AppState) -> str:
 
 
 async def router(state: AppState, runtime: Runtime[AppContext]) -> dict:
-    last = next((m.content for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
+    last = next((str(m.content) for m in reversed(state["messages"]) if isinstance(m, HumanMessage)), "")
     if route := rule_route(last):
         return {"route": route}
     llm = runtime.context.router_llm.with_structured_output(RouteDecision, method="function_calling")

@@ -24,7 +24,15 @@ from aftersales.memory import Extraction, Memories
 from aftersales.service import Conversations, PgThreads, _status
 from aftersales.worker import resume_approval
 from tests import fakes
-from tests.fakes import FakeRetriever, FakeStructuredLLM, InMemoryApprovalStore, InMemoryThreads, call, fake_mcp_tools, scripted
+from tests.fakes import (
+    FakeRetriever,
+    FakeStructuredLLM,
+    InMemoryApprovalStore,
+    InMemoryThreads,
+    call,
+    fake_mcp_tools,
+    scripted,
+)
 
 AUTH = {"Authorization": "Bearer secret"}
 

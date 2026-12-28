@@ -36,7 +36,7 @@ def test_every_source_line_survives_pdf_parsing():
     lost = []
     for md in sorted((root / "src").glob("*.md")):
         _, lines = load_pdf_lines(root / "pdf" / f"{md.stem}.pdf")
-        parsed = norm("\n".join(l.text.replace("|", " ") for l in lines))
+        parsed = norm("\n".join(line.text.replace("|", " ") for line in lines))
         for raw in md.read_text(encoding="utf-8").splitlines():
             t = norm(re.sub(r"^(#+|>|-|\d+\.)\s*", "", raw.strip()).replace("|", " "))
             if t and set(t) - set("- ") and t not in parsed:

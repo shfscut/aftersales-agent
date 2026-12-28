@@ -38,7 +38,7 @@ RESULTS = ROOT / "evals/results"
 
 
 def load_cases(limit: int | None = None) -> list[dict]:
-    cases = [json.loads(l) for l in GOLDEN.read_text(encoding="utf-8").splitlines() if l.strip()]
+    cases = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines() if line.strip()]
     return cases[:limit] if limit else cases
 
 

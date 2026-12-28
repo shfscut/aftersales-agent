@@ -31,7 +31,7 @@ class Storage:
 async def open_storage(max_size: int = 10) -> AsyncIterator[Storage]:
     async with AsyncConnectionPool(get_settings().psycopg_dsn, min_size=1, max_size=max_size, open=False,
                                    kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}) as pool:
-        yield Storage(AsyncPostgresSaver(pool), AsyncPostgresStore(pool))
+        yield Storage(AsyncPostgresSaver(pool), AsyncPostgresStore(pool))  # pyright: ignore[reportArgumentType]
 
 
 async def setup() -> None:

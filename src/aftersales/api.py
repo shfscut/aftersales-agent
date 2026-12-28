@@ -37,7 +37,7 @@ from aftersales.service import Conversations, PgThreads, ThreadBusy
 from aftersales.worker import enqueue_remember, enqueue_resume, redis_settings
 
 log = logging.getLogger(__name__)
-
+# pyright: reportInvalidTypeForm=false
 TITLE_CHARS = 30
 PAGE = (Path(__file__).parent / "static/index.html").read_text(encoding="utf-8")
 

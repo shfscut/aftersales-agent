@@ -80,7 +80,7 @@ class QAContext:
 
 
 def _last_question(state: QAState) -> str:
-    return next(m.content for m in reversed(state["messages"]) if isinstance(m, HumanMessage))
+    return next(str(m.content) for m in reversed(state["messages"]) if isinstance(m, HumanMessage))
 
 
 def rewrite(state: QAState, runtime: Runtime[QAContext]) -> dict:
@@ -135,7 +135,7 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
 
 
 def after_generate(state: QAState) -> Literal["no_answer", "__end__"]:
-    return "no_answer" if state.get("outcome") == "no_answer" else END
+    return "no_answer" if state.get("outcome") == "no_answer" else END  # pyright: ignore[reportReturnType]
 
 
 async def no_answer(state: QAState, runtime: Runtime[QAContext]) -> dict:

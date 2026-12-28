@@ -1,5 +1,8 @@
 # 耳机售后客服 Agent（LangGraph）设计
 
+> **过程记录，不再更新。** 现在的实现见 [`../architecture.md`](../architecture.md)，重点决定见 [`../adr/`](../adr/README.md)。
+> 前面几层是动手前写的，后来改过的地方以 L5 的记录为准。
+
 ## L0 问题与边界（已冻结 2026-12-24）
 
 **问题**：用一个可公开运行的完整项目，实践 LangGraph 下 Agent 的几个工程问题：检索质量、工具调用、人工审批、长期记忆、评测。
@@ -13,7 +16,7 @@
 4. 长期记忆：Given 上次会话说过「我用安卓」；When 新会话问蓝牙连接；Then 直接给安卓步骤，信息来自 Store
 5. 异常：When 知识库无答案或工具超时；Then 拒答并建转人工工单，不编造；无答案题拒答率 ≥ 90%
 
-**不做**：精美前端（只有 API + 一个静态页面，见 `ui-mockup.html`）、真实支付、多租户、微调、K8s（只 docker compose）。第一版不做语音：ASR / TTS 只定接口，第二版接 whisper / edge-tts。
+**不做**：精美前端（只有 API + 一个静态页面，见 `ui-mockup.html`）、真实支付、多租户、微调、K8s（只 docker compose）。第一版不做语音：ASR / TTS 只定接口，第二版接 whisper / edge-tts（没有实现，代码里也没有接口）。
 
 **成功标准**
 - 公开 GitHub 仓库，`docker compose up` 一键起；README 有架构图、演示 GIF
@@ -103,7 +106,7 @@ stateDiagram-v2
 
 **HTTP API**：`POST/GET /threads`、`GET /threads/{id}/messages`、`POST /threads/{id}/messages`（SSE；审批中 409）、`DELETE /threads/{id}`（审批中 409）、`GET /approvals?status=`、`POST /approvals/{id}/decision`（非 pending 返回 409）。
 
-**SSE 事件**：`token`、`tool_start`、`tool_end`、`citation`、`interrupt{approval_id}`、`meta{model, route, tokens, cost, ms, trace_url}`、`error`、`done`。
+**SSE 事件**：`token`、`tool_start`、`tool_end`、`citation`、`interrupt{approval_id}`、`meta{model, route, tokens, cost, ms, trace_url}`（`trace_url` 已去掉，见 D57）、`error`、`done`。
 
 **模型与外部服务**（全部 OpenAI 兼容 `base_url` + `init_chat_model`，地址和 key 只在 `.env`）
 
@@ -134,12 +137,12 @@ stateDiagram-v2
 - 模型：强模型失败 `with_fallbacks` 降级到便宜模型，`meta` 事件标出降级
 - worker 恢复失败：arq 指数退避重试 3 次，仍失败 → 建工单
 - 审批 24h 未处理 → 定时任务置 expired → 恢复会话并建工单
-- 上下文：`SummarizationMiddleware`，约 6k token 触发，保留最近 10 条
+- 上下文：`SummarizationMiddleware`，约 6k token 触发，保留最近 10 条（已改为顶层图节点，见 D49）
 - 限流：每用户每分钟 20 次（Redis 计数）
 
 **数据与评测集**：LLM 生成 3 款虚构耳机说明书 Markdown → 渲染为带规格表的 PDF 入库；golden 约 60 题（可回答 40，含表格题、跨段落题；无答案 10；售后轨迹 10，检查工具顺序和审批停顿），Claude 起草、本人过目。
 
-**部署**：docker compose 5 个服务：api（含静态页）、worker、mcp-biz、postgres（pgvector）、redis；`make seed` 生成并导入数据。CI 只跑 pytest（假模型）；真实评测手动跑。
+**部署**：docker compose 5 个服务：api（含静态页）、worker、mcp-biz、postgres（pgvector）、redis；一次性的 `setup` 服务建表并导入数据（D62）。CI 只跑 pytest（假模型）；真实评测手动跑。
 
 **里程碑**（每个配一页 explain-html 讲解）
 

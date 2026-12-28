@@ -92,7 +92,7 @@ class SlowSteps(AsyncCallbackHandler):
 
 
 def load(name: str) -> list[dict]:
-    return [json.loads(l) for l in (GOLDEN / name).read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [json.loads(line) for line in (GOLDEN / name).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def get_path(d: dict, path: str):

@@ -4,6 +4,7 @@
 """
 
 import time
+from typing import Any
 
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import AIMessage
@@ -16,11 +17,11 @@ def _is(name: str, configured: str) -> bool:
     return name == configured or name.startswith(configured + "-")
 
 
-def cost(usage: dict[str, dict], s: Settings) -> float | None:
+def cost(usage: dict[str, Any], s: Settings) -> float | None:
     total = 0.0
     for name, u in usage.items():
         # 名字更长的先比，避免一个模型名是另一个的前缀时认错
-        for model, price_in, price_out in sorted(
+        for model, price_in, price_out in sorted(  # noqa: B007  找到后 break，循环外要用
                 [(s.cheap_model, s.cheap_price_in, s.cheap_price_out),
                  (s.strong_model, s.strong_price_in, s.strong_price_out)], key=lambda x: -len(x[0])):
             if _is(name, model):

@@ -15,6 +15,7 @@ import pymupdf
 from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
 
+# pyright: reportOptionalMemberAccess=false, reportCallIssue=false, reportArgumentType=false, reportAttributeAccessIssue=false, reportOptionalOperand=false
 H1, H2, H3 = 15.0, 11.5, 9.5  # 字号阈值
 HEADER_Y, FOOTER_MARGIN = 50, 30
 WRAP_MARGIN = 60  # 上一行右端离页面右边缘不到这么多，算自动换行
@@ -62,7 +63,7 @@ def _table_markdown(table) -> str:
 def page_to_markdown(page: pymupdf.Page) -> str:
     tables = page.find_tables().tables
     rects = [pymupdf.Rect(t.bbox) for t in tables]
-    elements: list[tuple[float, str]] = [(r.y0, _table_markdown(t)) for t, r in zip(tables, rects)]
+    elements: list[tuple[float, str]] = [(r.y0, _table_markdown(t)) for t, r in zip(tables, rects, strict=True)]
 
     height, right = page.rect.height, page.rect.width
     # 1. 全页的文字行（去掉表格内的），按 y 坐标合并成视觉行：同一行里中英文常被拆成几段
@@ -100,7 +101,7 @@ def page_to_markdown(page: pymupdf.Page) -> str:
         elements.append((para_y, para))
 
     lines = [t for _, t in sorted(elements, key=lambda e: e[0])]
-    return "\n".join("- " + l[2:] if l.startswith("• ") else l for l in lines)
+    return "\n".join("- " + line[2:] if line.startswith("• ") else line for line in lines)
 
 
 class ManualPDFLoader(BaseLoader):

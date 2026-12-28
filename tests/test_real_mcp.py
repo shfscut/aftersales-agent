@@ -60,6 +60,6 @@ def test_create_ticket_idempotent_per_thread_reason(tools):
 
 def test_injected_timeout_order_raises_within_client_timeout(tools):
     start = time.monotonic()
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017  超时在哪一层抛出，异常类型不同
         asyncio.run(asyncio.wait_for(tools["query_order"].ainvoke({"order_id": "1099"}), timeout=8))
     assert time.monotonic() - start < 8

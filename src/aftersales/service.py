@@ -70,8 +70,8 @@ class PgThreads:
     async def list(self, user_id: str) -> list[dict]:
         """说过话的会话，最近的在前。"""
         async with await self._conn() as conn:
-            conn.row_factory = dict_row
-            cur = await conn.execute(
+            cursor = conn.cursor(row_factory=dict_row)
+            cur = await cursor.execute(
                 """SELECT thread_id, title, status, updated_at FROM biz.threads
                    WHERE user_id = %s AND title IS NOT NULL ORDER BY updated_at DESC LIMIT 100""", (user_id,))
             return await cur.fetchall()
@@ -94,7 +94,7 @@ class PgThreads:
         async with await self._conn() as conn:
             while True:
                 cur = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
-                if (await cur.fetchone())[0]:
+                if (await cur.fetchone())[0]:  # pyright: ignore[reportOptionalSubscript]
                     break
                 if time.monotonic() >= deadline:
                     raise ThreadBusy(thread_id)
@@ -156,7 +156,7 @@ class Conversations:
         log.info("event=thread_deleted thread=%s", thread_id)
 
     async def _stream(self, thread_id: str, graph_input, meter: TurnMeter) -> AsyncIterator[dict]:
-        streamed: set[str] = set()  # 已经逐字发过的消息
+        streamed: set[str | None] = set()  # 已经逐字发过的消息
         context = self.app.context(thread_id, await self.threads.owner(thread_id))
         async for ns, mode, chunk in self.app.graph.astream(
                 graph_input, {**self.app.config(thread_id), "callbacks": [meter.usage]}, context=context,

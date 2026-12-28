@@ -25,7 +25,6 @@ from aftersales.biz.db import connect  # noqa: E402
 from aftersales.summary import TRIGGER_TOKENS, count_tokens, recent  # noqa: E402
 
 
-
 def tool(name: str, args: dict, result: dict) -> list:
     """一次工具调用和它的结果。历史里没有工具记录时，模型会怀疑工单不存在，自己补建一张。"""
     cid = f"call_{uuid.uuid4().hex[:8]}"

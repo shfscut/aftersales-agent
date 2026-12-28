@@ -1,7 +1,11 @@
-.PHONY: up test test-real pdf ingest eval eval-full golden-check seed-biz mcp eval-agent eval-memory chat api worker
+.PHONY: up lint test test-real pdf ingest eval eval-full golden-check seed-biz mcp eval-agent eval-memory chat api worker
 
 up:
 	docker compose up -d --wait postgres redis
+
+lint:
+	uv run ruff check src tests evals scripts
+	uv run pyright
 
 test:
 	uv run pytest -q

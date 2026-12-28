@@ -36,7 +36,7 @@ class BM25Retriever(BaseRetriever):
         self._bm25 = BM25Okapi([tokenize(d.page_content) for d in self.docs])
 
     def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        scores = self._bm25.get_scores(tokenize(query))
+        scores = self._bm25.get_scores(tokenize(query))  # pyright: ignore[reportOptionalMemberAccess]
         ranked = sorted(range(len(self.docs)), key=lambda i: scores[i], reverse=True)[: self.k]
         return [self._with(self.docs[i], bm25_score=float(scores[i])) for i in ranked if scores[i] > 0]
 
@@ -52,7 +52,7 @@ class VectorRetriever(BaseRetriever):
     k: int = 10
 
     def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        pairs = self.vectorstore.similarity_search_with_relevance_scores(query, k=self.k)
+        pairs = self.vectorstore.similarity_search_with_relevance_scores(query, k=self.k)  # pyright: ignore[reportAttributeAccessIssue]
         return [
             Document(id=d.id, page_content=d.page_content, metadata={**d.metadata, "vector_score": float(s)})
             for d, s in pairs
@@ -70,13 +70,13 @@ class HybridRetriever(BaseRetriever):
     top_n: int = 10
 
     def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[Document]:
-        fused: dict[str, float] = {}
-        by_id: dict[str, Document] = {}
+        fused: dict[str | None, float] = {}
+        by_id: dict[str | None, Document] = {}
         for r in self.retrievers:
             for rank, d in enumerate(r.invoke(query, config={"callbacks": run_manager.get_child()}), start=1):
                 fused[d.id] = fused.get(d.id, 0.0) + 1.0 / (self.rrf_k + rank)
                 by_id[d.id] = Document(id=d.id, page_content=d.page_content, metadata={**by_id.get(d.id, d).metadata, **d.metadata})
-        ranked = sorted(fused, key=fused.get, reverse=True)[: self.top_n]
+        ranked = sorted(fused, key=lambda i: fused[i], reverse=True)[: self.top_n]
         return [Document(id=i, page_content=by_id[i].page_content, metadata={**by_id[i].metadata, "rrf_score": fused[i]}) for i in ranked]
 
 

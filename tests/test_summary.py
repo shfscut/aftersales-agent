@@ -41,7 +41,7 @@ def test_recent_falls_back_to_everything_when_marker_is_missing():
     assert recent(messages, "a0") == messages[2:] and recent(messages, "没有") == messages
 
 
-def run(summary, replies, history=dialog(8)):
+def run(summary, replies, history=dialog(8)):  # noqa: B008  只读，不会被改
     model, qa = scripted(*replies), FakeStructuredLLM([])
     qa.summary = summary
     graph = build_main_graph(build_aftersales_agent(model, fake_mcp_tools(), tool_timeout_s=0.05), checkpointer=InMemorySaver())

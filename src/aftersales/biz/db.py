@@ -11,7 +11,7 @@
 from datetime import date, timedelta
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 
 from aftersales.config import get_settings
 
@@ -94,8 +94,8 @@ SEED_ORDERS = [
 TIMEOUT_ORDER_ID = "1099"
 
 
-def connect() -> psycopg.Connection:
-    return psycopg.connect(get_settings().psycopg_dsn, row_factory=dict_row, autocommit=True)
+def connect() -> psycopg.Connection[DictRow]:
+    return psycopg.Connection[DictRow].connect(get_settings().psycopg_dsn, row_factory=dict_row, autocommit=True)
 
 
 def init_and_seed(today: date | None = None) -> None:

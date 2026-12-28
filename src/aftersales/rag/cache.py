@@ -9,7 +9,7 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx
 import openai
@@ -19,7 +19,7 @@ CACHE_DIR = Path(__file__).resolve().parents[3] / "data/.cache"
 T = TypeVar("T")
 
 
-def with_backoff(fn: Callable[[], T], tries: int = 8, base: float = 2.0) -> T:
+def with_backoff(fn: Callable[[], T], tries: int = 8, base: float = 2.0) -> T:  # noqa: UP047
     for i in range(tries):
         try:
             return fn()
@@ -55,11 +55,11 @@ class CachedEmbeddings(Embeddings):
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         keys = [f"{self.model}\n{t}" for t in texts]
-        out = [self.cache.get(k) for k in keys]
+        out: list[Any] = [self.cache.get(k) for k in keys]
         todo = [i for i, v in enumerate(out) if v is None]
         if todo:
             vecs = with_backoff(lambda: self.inner.embed_documents([texts[i] for i in todo]))
-            for i, v in zip(todo, vecs):
+            for i, v in zip(todo, vecs, strict=True):
                 self.cache.set(keys[i], v)
                 out[i] = v
         return out

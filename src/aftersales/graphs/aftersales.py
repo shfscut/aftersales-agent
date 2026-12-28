@@ -253,7 +253,7 @@ class ReturnGate(AgentMiddleware[AftersalesState, AgentContext]):
             except Exception as e:  # noqa: BLE001
                 last = e
             log.warning("退货资格核对失败：%r", last)
-        raise last
+        raise last or RuntimeError("资格核对没有执行")
 
     async def aafter_model(self, state: AftersalesState, runtime: Runtime[AgentContext]) -> dict[str, Any] | None:
         last_ai = next((m for m in reversed(state["messages"]) if isinstance(m, AIMessage)), None)
@@ -309,7 +309,7 @@ def build_aftersales_agent(model, mcp_tools: list[BaseTool], fallback_model=None
         raise ValueError(f"MCP server 缺少工具：{missing}")
     check_warranty = next(t for t in tools if t.name == "check_warranty")
     # after_model 按列表倒序执行：ReturnGate 先核对资格，HITL 再停下等审批
-    middleware: list[AgentMiddleware] = [
+    middleware: list[AgentMiddleware[Any, Any, Any]] = [
         HumanInTheLoopMiddleware(interrupt_on={"create_rma": {
             "allowed_decisions": ["approve", "reject"], "when": needs_approval, "description": approval_description}}),
         ReturnGate(check_warranty, timeout_s=tool_timeout_s),

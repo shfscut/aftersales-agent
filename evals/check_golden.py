@@ -180,7 +180,7 @@ def priority(flags) -> int:
 
 def main():
     s = get_settings()
-    cases = [json.loads(l) for l in GOLDEN.read_text(encoding="utf-8").splitlines() if l.strip()]
+    cases = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines() if line.strip()]
     chunks = [d for p in sorted(PDF_DIR.glob("*.pdf")) for d in split_document(p)]
     corpus = build_corpus(chunks)
     blinders = {
@@ -228,7 +228,7 @@ def main():
     icon = {0: "🔴", 1: "🟡", 2: "⚪"}
     for case, flags, detail in flagged:
         lines += [f"## {icon[priority(flags)]} {case['id']}（{case['type']}）{case['question']}", ""]
-        lines += [f"- [ ] 结论：", ""]
+        lines += ["- [ ] 结论：", ""]
         lines += [f"- {f}" for f in flags] + [""]
         lines += [f"**参考答案**：{case['reference'] or '（无答案题）'}", ""]
         for g in case["evidence"]:

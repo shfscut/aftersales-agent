@@ -17,7 +17,7 @@ def get_embeddings() -> Embeddings:
     inner = OpenAIEmbeddings(
         model=s.embed_model,
         base_url=s.siliconflow_base_url,
-        api_key=s.siliconflow_api_key,
+        api_key=s.siliconflow_api_key,  # pyright: ignore[reportArgumentType]
         check_embedding_ctx_length=False,  # 非 OpenAI 模型，跳过 tiktoken 切分
         chunk_size=32,
     )
@@ -49,7 +49,7 @@ def load_all_chunks(table: str | None = None) -> list[Document]:
     s = get_settings()
     dsn = s.database_url.replace("+psycopg", "")
     with psycopg.connect(dsn) as conn:
-        rows = conn.execute(
-            f'SELECT langchain_id, content, langchain_metadata FROM "{table or s.chunk_table}"'
+        rows = conn.execute(  # pyright: ignore[reportCallIssue]
+            f'SELECT langchain_id, content, langchain_metadata FROM "{table or s.chunk_table}"'  # pyright: ignore[reportArgumentType]  表名来自配置，不是用户输入
         ).fetchall()
     return [Document(id=str(r[0]), page_content=r[1], metadata=r[2]) for r in rows]

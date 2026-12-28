@@ -80,11 +80,11 @@ def split_document(
     # 2. 章节内再切，并找回每个 chunk 的起始页
     docs: list[Document] = []
     for section, sec_lines in sections:
-        text = "\n".join(l.text for l in sec_lines)
+        text = "\n".join(line.text for line in sec_lines)
         starts, pos = [], 0
-        for l in sec_lines:
+        for line in sec_lines:
             starts.append(pos)
-            pos += len(l.text) + 1
+            pos += len(line.text) + 1
         cursor = 0
         for piece in splitter.split_text(text):
             at = text.find(piece[:20], max(0, cursor - chunk_overlap - 20))

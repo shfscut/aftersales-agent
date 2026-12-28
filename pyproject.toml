@@ -3,6 +3,7 @@ name = "aftersales"
 version = "0.1.0"
 description = "虚构耳机品牌的售后客服 Agent（LangGraph + RAG + MCP + HITL）"
 readme = "README.md"
+license = "MIT"
 authors = [
     { name = "ivan.shi", email = "shfscut@163.com" }
 ]
@@ -38,8 +39,10 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "fpdf2>=2.9.0",
+    "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
 ]
 
 [tool.pytest.ini_options]
@@ -47,3 +50,21 @@ testpaths = ["tests"]
 markers = ["real: 调用真实模型和数据库（需要 .env 里的 key）"]
 addopts = "-m 'not real'"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]  # 中文提示词和表格行不强制折行
+
+[tool.ruff.lint.per-file-ignores]
+"evals/*" = ["B023"]  # 循环里的函数当场就调用，不会留到下一轮
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+# LangGraph 的 state 是 total=False 的 TypedDict，节点按图的顺序保证字段已经写入
+reportTypedDictNotRequiredAccess = false

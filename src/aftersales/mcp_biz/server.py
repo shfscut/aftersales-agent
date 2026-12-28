@@ -11,7 +11,7 @@ from datetime import date
 
 import psycopg
 from mcp.server.fastmcp import FastMCP
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 
 from aftersales.biz.db import TIMEOUT_ORDER_ID
 from aftersales.biz.policy import warranty_status
@@ -27,8 +27,8 @@ class BizService:
         self.dsn = dsn
         self.today = today
 
-    async def _conn(self) -> psycopg.AsyncConnection:
-        return await psycopg.AsyncConnection.connect(self.dsn, row_factory=dict_row, autocommit=True)
+    async def _conn(self) -> psycopg.AsyncConnection[DictRow]:
+        return await psycopg.AsyncConnection[DictRow].connect(self.dsn, row_factory=dict_row, autocommit=True)
 
     async def _order(self, conn, order_id: str) -> dict | None:
         cur = await conn.execute("SELECT * FROM biz.orders WHERE order_id = %s", (order_id,))
@@ -90,7 +90,7 @@ class BizService:
             cur = await conn.execute(
                 "SELECT rma_id FROM biz.rma WHERE order_id = %s AND status = 'open'", (order_id,)
             )
-            return {"created": False, "rma_id": (await cur.fetchone())["rma_id"], "order_id": order_id,
+            return {"created": False, "rma_id": (await cur.fetchone())["rma_id"], "order_id": order_id,  # pyright: ignore[reportOptionalSubscript]
                     "message": "该订单已有进行中的退货单"}
 
     async def create_ticket(self, thread_id: str, reason: str, summary: str) -> dict:
@@ -101,7 +101,7 @@ class BizService:
                    RETURNING ticket_id""",
                 (f"tk_{uuid.uuid4().hex[:6]}", thread_id, reason, summary),
             )
-            return {"ticket_id": (await cur.fetchone())["ticket_id"]}
+            return {"ticket_id": (await cur.fetchone())["ticket_id"]}  # pyright: ignore[reportOptionalSubscript]
 
 
 def build_server(service: BizService, host: str = "127.0.0.1", port: int = 8765) -> FastMCP:

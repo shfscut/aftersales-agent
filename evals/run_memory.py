@@ -52,7 +52,7 @@ async def main() -> None:
     args = ap.parse_args()
     llm = get_chat_model("cheap", timeout=20, max_retries=1)
     retriever, graph, sem = build_retriever("hybrid_rerank"), build_product_qa_graph(), asyncio.Semaphore(8)
-    rows = [json.loads(l) for l in (ROOT / "evals/golden/memory.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in (ROOT / "evals/golden/memory.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
 
     async def one_extract(r: dict) -> tuple[str, str, str]:
         want = Profile().merged(Profile(**r["expect"]))

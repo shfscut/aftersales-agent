@@ -8,7 +8,7 @@ import uuid
 from datetime import timedelta
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 
 EXPIRES_AFTER = timedelta(hours=24)  # D13
 
@@ -21,8 +21,8 @@ class ApprovalStore:
     def __init__(self, dsn: str):
         self.dsn = dsn
 
-    async def _conn(self) -> psycopg.AsyncConnection:
-        return await psycopg.AsyncConnection.connect(self.dsn, row_factory=dict_row, autocommit=True)
+    async def _conn(self) -> psycopg.AsyncConnection[DictRow]:
+        return await psycopg.AsyncConnection[DictRow].connect(self.dsn, row_factory=dict_row, autocommit=True)
 
     async def create(self, *, thread_id: str, interrupt_id: str, order_id: str, reason: str, description: str,
                      expires_after: timedelta = EXPIRES_AFTER) -> dict:

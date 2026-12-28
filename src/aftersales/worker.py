@@ -104,7 +104,7 @@ class WorkerSettings:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    run_worker(WorkerSettings, redis_settings=redis_settings())
+    run_worker(WorkerSettings, redis_settings=redis_settings())  # pyright: ignore[reportArgumentType]
 
 
 if __name__ == "__main__":

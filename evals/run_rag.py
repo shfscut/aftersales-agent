@@ -24,7 +24,7 @@ from pathlib import Path
 
 from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import HumanMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -106,6 +106,7 @@ def eval_answers(cases, table: str, workers: int = 4) -> dict:
     retriever = build_retriever("hybrid_rerank", table)
     cheap = get_chat_model("cheap")
     judge = get_chat_model("judge").with_structured_output(Verdict, method="function_calling")
+    judge = judge.with_retry(retry_if_exception_type=(ValidationError,))  # 裁判偶尔漏填字段，别让整轮作废
     graph = build_product_qa_graph()
     def one(c) -> dict:
         tickets = InMemoryTicketService()

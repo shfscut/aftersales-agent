@@ -55,3 +55,11 @@
 {"id": "rag-55", "type": "no_answer", "question": "以旧换新怎么参加？", "evidence": [], "reference": ""}
 {"id": "rag-56", "type": "no_answer", "question": "Pro 的蓝牙延迟是多少毫秒？", "evidence": [], "reference": ""}
 {"id": "rag-57", "type": "no_answer", "question": "怎么开发票？", "evidence": [], "reference": ""}
+{"id": "rag-58", "type": "compare", "question": "X1 和 Pro 哪个续航更长？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["音乐续航", "8 小时"]}, {"doc": "nimbo-pro", "kw": ["单次音乐续航", "10 小时"]}], "reference": "Pro 更长：单次 10 小时，X1 是 8 小时。Pro 配合充电盒共 30 小时。"}
+{"id": "rag-59", "type": "compare", "question": "X1 和 X2 哪个充满电更快？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["约 1.5 小时充满"]}, {"doc": "nimbo-swim-x2", "kw": ["约 2 小时充满"]}], "reference": "X1 更快：约 1.5 小时，X2 约 2 小时。"}
+{"id": "rag-60", "type": "compare", "question": "三款耳机哪个防水等级最高？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["IP55"]}, {"doc": "nimbo-swim-x2", "kw": ["IP68"]}, {"doc": "nimbo-pro", "kw": ["IP54"]}], "reference": "X2 最高，IP68；X1 是 IP55，Pro 耳机是 IP54。"}
+{"id": "rag-61", "type": "compare", "question": "X1 和 Pro 都能戴着游泳吗？", "evidence": [{"doc": "nimbo-air-x1", "kw": ["不支持游泳"]}, {"doc": "nimbo-pro", "kw": ["不能游泳"]}], "reference": "都不能。"}
+{"id": "rag-62", "type": "compare", "question": "Pro 和 X2 的蓝牙版本一样吗？", "evidence": [{"doc": "nimbo-pro", "kw": ["蓝牙版本", "5.4"]}, {"doc": "nimbo-swim-x2", "kw": ["蓝牙版本", "5.3"]}], "reference": "不一样：Pro 是 5.4，X2 是 5.3。"}
+{"id": "rag-63", "type": "no_answer", "question": "X1 和 X2 哪个更便宜？", "evidence": [], "reference": ""}
+{"id": "rag-64", "type": "no_answer", "question": "Pro 和 X2 哪个蓝牙延迟更低？", "evidence": [], "reference": ""}
+{"id": "rag-65", "type": "no_answer", "question": "X1 和 Pro 都能用 Nimbo Link App 吗？", "evidence": [], "reference": ""}

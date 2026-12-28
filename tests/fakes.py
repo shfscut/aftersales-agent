@@ -56,10 +56,17 @@ class FakeStructuredLLM:
     def __init__(self, outputs, rewritten="改写后的问题"):
         self.outputs = outputs if isinstance(outputs, list) else list(outputs)
         self.rewritten, self.prompts, self.rewrite_prompts = rewritten, [], []
+        self.summary, self.summary_prompts = "摘要", []
 
     def invoke(self, prompt):
         self.rewrite_prompts.append(prompt)
         return AIMessage(self.rewritten)
+
+    async def ainvoke(self, prompt):  # 摘要
+        self.summary_prompts.append(prompt)
+        if isinstance(self.summary, Exception):
+            raise self.summary
+        return AIMessage(self.summary)
 
     def with_structured_output(self, schema, **_):
         def run(prompt):

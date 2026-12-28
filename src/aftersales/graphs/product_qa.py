@@ -32,6 +32,8 @@ REWRITE_MEMORY = """
 （连接、配对、传歌这类操作取决于手机系统）；问题已经说明的以问题为准。
 拥有多款产品时不要替用户选。"""
 
+REWRITE_EARLIER = """
+更早的对话摘要，只用来看懂指代：{earlier}"""
 ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资料回答用户问题，按顺序填写：
 1. quote：先从资料里摘出能回答问题的原文（可以是表格里的一行）；找不到就留空。
 2. answer：根据摘出的原文，用简洁的中文回答；不要提「资料」「编号」等字眼。
@@ -74,6 +76,7 @@ class QAContext:
     thread_id: str
     no_answer_threshold: float = 0.05
     memory: str = ""  # 用户的长期记忆，空表示没有
+    earlier: str = ""  # 较早对话的摘要，空表示没有
 
 
 def _last_question(state: QAState) -> str:
@@ -82,10 +85,12 @@ def _last_question(state: QAState) -> str:
 
 def rewrite(state: QAState, runtime: Runtime[QAContext]) -> dict:
     question = _last_question(state)
-    memory = runtime.context.memory
-    if sum(isinstance(m, HumanMessage) for m in state["messages"]) == 1 and not memory:
+    memory, earlier = runtime.context.memory, runtime.context.earlier
+    if sum(isinstance(m, HumanMessage) for m in state["messages"]) == 1 and not memory and not earlier:
         return {"query": question}  # 单轮、没有记忆时不需要改写，省一次模型调用
     prompt = REWRITE_PROMPT.format(memory=REWRITE_MEMORY.format(memory=memory) if memory else "")
+    if earlier:
+        prompt += REWRITE_EARLIER.format(earlier=earlier)
     msg = runtime.context.llm.invoke([SystemMessage(prompt), *state["messages"]])
     return {"query": msg.content.strip() or question}
 

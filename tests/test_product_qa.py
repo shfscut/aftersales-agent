@@ -9,7 +9,15 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import RunnableLambda
 
 from aftersales.biz.tickets import InMemoryTicketService
-from aftersales.graphs.product_qa import Answer, QAContext, SubQuestions, build_product_qa_graph, products_to_compare
+from aftersales.graphs.product_qa import (
+    ANSWER_COMPARE,
+    ANSWER_PROMPT,
+    Answer,
+    QAContext,
+    SubQuestions,
+    build_product_qa_graph,
+    products_to_compare,
+)
 
 
 class FakeRetriever(BaseRetriever):
@@ -31,18 +39,20 @@ class FakeLLM:
         self.rewrite = rewrite
         self.split = split
         self.generate_calls = self.split_calls = 0
+        self.answer_prompts: list = []
 
     def invoke(self, _messages, config=None):
         return AIMessage(self.rewrite)
 
     def with_structured_output(self, schema, **_):
-        def run(_):
+        def run(prompt):
             if schema is SubQuestions:
                 self.split_calls += 1
                 if isinstance(self.split, Exception):
                     raise self.split
                 return self.split
             self.generate_calls += 1
+            self.answer_prompts.append(prompt)
             return self.answer
 
         return RunnableLambda(run)
@@ -212,3 +222,17 @@ def test_follow_up_is_split_from_the_rewritten_question():
     history = [HumanMessage("X1 有多重"), AIMessage("26 克"), HumanMessage("那和 X2 比呢")]
     _, _, retriever = run(comparing(rewrite=COMPARE), [doc(1, "x", 0.9)], history)
     assert sorted(retriever.seen) == [X1Q, X2Q]
+
+
+def test_compare_answer_requires_evidence_for_every_product():
+    llm = comparing()
+    run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
+    system, question = llm.answer_prompts[0]
+    assert ANSWER_COMPARE in system.content
+    assert question.content == COMPARE  # 仍用原问题，不是子问题
+
+
+def test_ordinary_answer_prompt_is_unchanged():
+    llm = comparing()
+    run(llm, [doc(1, "资料正文", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
+    assert llm.answer_prompts[0][0].content == ANSWER_PROMPT.format(memory="", context="[1] 资料正文")

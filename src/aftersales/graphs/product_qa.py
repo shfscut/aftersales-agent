@@ -64,6 +64,11 @@ answer 必须给出那一种的完整步骤，不能只给通用步骤，也不�
 这些情况只用来选择内容，不能当作资料来回答问题。
 """
 
+ANSWER_COMPARE = """
+这个问题在比较多款产品，以这一条为准：每一款都要在资料里有原文依据，quote 把每一款的原文都摘出来，cited 填全。
+只要有一款的资料没写，answerable 就填 false：不能只答其中一款，也不能从「没写」推断「不支持」。
+"""
+
 
 class Answer(BaseModel):
     """字段顺序就是生成顺序：先摘原文、再回答、最后判断能否回答，避免模型没看资料就先下结论。"""
@@ -176,7 +181,10 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     context = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs, start=1))
     structured = runtime.context.llm.with_structured_output(Answer, method="function_calling")
     memory = runtime.context.memory
-    system = ANSWER_PROMPT.format(context=context, memory=ANSWER_MEMORY.format(memory=memory) if memory else "")
+    extra = ANSWER_MEMORY.format(memory=memory) if memory else ""
+    if len(state["queries"]) > 1:
+        extra += ANSWER_COMPARE
+    system = ANSWER_PROMPT.format(context=context, memory=extra)
     question = _last_question(state)
     if memory:  # 改写时已经按记忆补全了产品和手机系统，一起给模型，它才会选对那一份步骤
         question = f"{question}\n（补全后的问题：{state['query']}）"

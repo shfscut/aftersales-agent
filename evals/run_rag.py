@@ -123,6 +123,8 @@ def eval_answers(cases, table: str, workers: int = 4) -> dict:
             cited_ids = {x["chunk_id"] for x in out.get("citations", [])}
             cited = [d for d in docs if d.id in cited_ids]
             row["citation_hit"] = any(matches(d, g) for d in cited for g in c["evidence"])
+            if out.get("products") and out["outcome"] == "answered":  # 比较题：每一款都要有引用
+                row["citation_complete"] = all(any(matches(d, g) for d in cited) for g in c["evidence"])
             row["evidence_complete"] = all(any(matches(d, g) for d in docs) for g in c["evidence"])
             if out["outcome"] == "answered":
                 v = judge.invoke(JUDGE_PROMPT.format(q=c["question"], ref=c["reference"], ans=row["answer"]))
@@ -139,6 +141,7 @@ def eval_answers(cases, table: str, workers: int = 4) -> dict:
 
     ans = [d for d in details if d["type"] != "no_answer"]
     noans = [d for d in details if d["type"] == "no_answer"]
+    compared = [d["citation_complete"] for d in ans if "citation_complete" in d]
     summary = {
         "table": table,
         "threshold": s.no_answer_threshold,
@@ -146,6 +149,7 @@ def eval_answers(cases, table: str, workers: int = 4) -> dict:
         "partial": sum(d["verdict"] == "partial" for d in ans) / len(ans),
         "false_refusal": sum(d["verdict"] == "refused" for d in ans) / len(ans),
         "citation_hit": sum(d["citation_hit"] for d in ans) / len(ans),
+        "compare_citation_complete": f"{sum(compared)}/{len(compared)}",
         "evidence_complete": sum(d["evidence_complete"] for d in ans) / len(ans),
         "failed": [d["id"] for d in details if d.get("verdict", "correct") != "correct" or (d["type"] == "no_answer" and d["outcome"] != "no_answer")],
         "no_answer_refusal": sum(d["outcome"] == "no_answer" for d in noans) / max(len(noans), 1),
@@ -166,6 +170,7 @@ def to_markdown(retrieval, answers) -> str:
         out += ["", "## 端到端（hybrid_rerank）", "",
                 "| 正确率 | 部分正确 | 误拒率 | 引用命中 | 资料齐全 | 无答案拒答率 | 阈值 | p50 秒 |", "|---|---|---|---|---|---|---|---|",
                 f"| {s['accuracy']:.2f} | {s['partial']:.2f} | {s['false_refusal']:.2f} | {s['citation_hit']:.2f} | {s['evidence_complete']:.2f} | {s['no_answer_refusal']:.2f} | {s['threshold']} | {s['p50_seconds']:.1f} |",
+                "", f"答出的比较题里，每一款都有引用：{s['compare_citation_complete']}",
                 "", f"没答对的题：{', '.join(s['failed']) or '无'}",
                 "", f"rerank 最高分（可回答）：{s['top_score_answerable']}", "", f"rerank 最高分（无答案）：{s['top_score_no_answer']}"]
     return "\n".join(out) + "\n"

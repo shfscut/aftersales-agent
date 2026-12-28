@@ -4,7 +4,8 @@
                                         └─→ generate ─┬─(answerable)──→ END
                                                       └─(不可回答)────→ no_answer → END
 
-split 平时什么都不做；问题在比较多款产品时，每款拆一个子问题，分别检索、分别过闸门。
+split 平时什么都不做；问题在比较多款产品时，每款拆一个子问题，分别检索、分别过闸门，
+generate 再核对每一款都有自己说明书里的原文。拆不出来就按原问题检索，但核对照做。
 
 依赖（检索器、模型、工单服务）通过 LangGraph 的 context_schema 在调用时注入，
 图本身不持有任何外部连接，测试时直接换成假的。no_answer 节点是异步的（工单走 MCP），整图用 ainvoke 调用。
@@ -31,6 +32,9 @@ MAX_PARSE_ATTEMPTS = 2
 
 PRODUCTS = {"x1", "x2", "pro"}
 _PRODUCT_RE = re.compile(r"(?<![a-z0-9])(?:x1|x2|pro)(?![a-z0-9])", re.I)
+_OTHER_PRO_RE = re.compile(r"(?:iphone|小米)\s*\d+\s*pro|(?:ipad|macbook)\s*pro", re.I)  # 别家的 Pro，不是 Nimbo Pro
+_PRODUCT_NAME_RE = re.compile(r"nimbo|air|swim|x1|x2|pro", re.I)
+_HEADING_RE = re.compile(r"\A【.*】\n")  # 切块时加的「【说明书 > 章节】」，见 rag/documents.py
 _ALL_PRODUCTS_RE = re.compile(r"三款|哪款|哪一款|哪几款|每款")
 
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
@@ -86,7 +90,7 @@ class ProductQuote(BaseModel):
 
 
 class CompareAnswer(BaseModel):
-    """比较题用：每款产品单独摘原文，由代码核对，不靠模型自觉（_all_quoted）。字段顺序同 Answer。"""
+    """比较题用：每款产品单独摘原文，由代码核对，不靠模型自觉（_quoted_docs）。字段顺序同 Answer。"""
 
     quotes: list[ProductQuote] = Field(default_factory=list, description="每款产品一条")
     answer: str = Field(default="", description="给用户的回答")
@@ -102,6 +106,7 @@ class QAState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     query: str
     queries: list[str]  # 实际检索的问题：平时就是 query，比较题是每款产品一个
+    products: list[str]  # 要比较的产品；空表示不是比较题
     groups: list[list[Document]]  # 每个检索问题各自查到的资料
     docs: list[Document]  # 合并去重后的资料
     citations: list[dict]
@@ -137,7 +142,7 @@ def rewrite(state: QAState, runtime: Runtime[QAContext]) -> dict:
 
 
 def products_in(text: str) -> set[str]:
-    return {m.lower() for m in _PRODUCT_RE.findall(text)}
+    return {m.lower() for m in _PRODUCT_RE.findall(_OTHER_PRO_RE.sub("", text))}
 
 
 def products_to_compare(query: str) -> set[str]:
@@ -154,23 +159,32 @@ def _covers(questions: list[str], products: set[str]) -> bool:
     return 2 <= len(questions) <= 3 and all(len(a) == 1 for a in asked) and set().union(*asked) == products
 
 
+def _not_comparing(questions: list[str], products: set[str]) -> bool:
+    """模型认为不用拆：留空，或因为 Pro 是别家的型号而原样返回一个问题。"""
+    return not questions or (len(questions) == 1 and "pro" in products and products_in(questions[0]) == products)
+
+
 def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
     query = state["query"]
     products = products_to_compare(query)
     if not products:
-        return {"queries": [query]}
+        return {"queries": [query], "products": []}
     llm = runtime.context.llm.with_structured_output(SubQuestions, method="function_calling")
-    out: SubQuestions | None = None
-    try:
-        for _ in range(MAX_PARSE_ATTEMPTS):  # 和 generate 一样，模型偶尔不调用结构化输出的工具
-            out = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
-            if out is not None:
-                break
-    except Exception as e:
-        log.warning("拆分比较题失败，按原问题检索：%r", e)
-        return {"queries": [query]}
-    questions = out.questions if out else []
-    return {"queries": questions if _covers(questions, products) else [query]}
+    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，或漏拆一款
+        try:
+            out: SubQuestions | None = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
+        except ValidationError:
+            continue
+        except Exception as e:  # 超时、限流：客户端自己重试过了，不再等
+            log.warning("拆分比较题失败，按原问题检索：%r", e)
+            break
+        if out is None:
+            continue
+        if _covers(out.questions, products):
+            return {"queries": out.questions, "products": sorted(products)}
+        if _not_comparing(out.questions, products):
+            return {"queries": [query], "products": []}
+    return {"queries": [query], "products": sorted(products)}  # 没拆成，仍按比较题从严回答
 
 
 def retrieve(state: QAState, runtime: Runtime[QAContext]) -> dict:
@@ -200,21 +214,18 @@ def _plain(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
-def _all_quoted(quotes: list[ProductQuote], state: QAState) -> bool:
-    """每个子问题的产品都要有一条原文，并且确实出自这个子问题查到的资料。"""
-    for query, docs in zip(state["queries"], state["groups"], strict=True):
-        source = _plain("\n".join(d.page_content for d in docs))
-        parts = [_plain(part) for q in quotes if products_in(q.product) == products_in(query)
-                 for part in re.split(r"[\n。；;…]", q.quote)]
-        if not any(part and part in source for part in parts):
-            return False
-    return True
+def _quoted_docs(product: str, quotes: list[ProductQuote], docs: list[Document]) -> list[Document]:
+    """这一款的原文出自哪几条资料。只认这一款的说明书和不分产品的售后政策；只有产品名或标题不算。"""
+    parts = [_plain(part) for q in quotes if products_in(q.product) == {product}
+             for part in re.split(r"[\n。；;…]", q.quote) if _plain(_PRODUCT_NAME_RE.sub("", part))]
+    own = [d for d in docs if products_in(d.metadata["doc_id"]) <= {product}]
+    return [d for d in own if any(part in _plain(_HEADING_RE.sub("", d.page_content)) for part in parts)]
 
 
 def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     docs = state["docs"]
     context = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs, start=1))
-    comparing = len(state["queries"]) > 1
+    comparing = bool(state["products"])
     structured = runtime.context.llm.with_structured_output(CompareAnswer if comparing else Answer, method="function_calling")
     memory = runtime.context.memory
     extra = ANSWER_MEMORY.format(memory=memory) if memory else ""
@@ -222,7 +233,9 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
         extra += ANSWER_COMPARE
     system = ANSWER_PROMPT.format(context=context, memory=extra)
     question = _last_question(state)
-    if memory:  # 改写时已经按记忆补全了产品和手机系统，一起给模型，它才会选对那一份步骤
+    # 改写时已经按记忆补全了产品和手机系统，一起给模型，它才会选对那一份步骤；
+    # 追问「那和 X2 比呢」也要给，否则模型不知道在比什么
+    if memory or (comparing and state["query"] != question):
         question = f"{question}\n（补全后的问题：{state['query']}）"
     prompt = [SystemMessage(system), HumanMessage(question)]
     ans: Answer | CompareAnswer | None = None
@@ -238,10 +251,15 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
             break
     if ans is None or not ans.answerable:  # 仍然拿不到就按拒答处理，不把半成品给用户
         return {"outcome": "no_answer"}
-    if isinstance(ans, CompareAnswer) and not _all_quoted(ans.quotes, state):
-        log.info("比较题有产品缺原文依据，拒答：%s", [q.model_dump() for q in ans.quotes])
-        return {"outcome": "no_answer"}
     cited = [docs[i - 1] for i in dict.fromkeys(ans.cited) if 1 <= i <= len(docs)]
+    if isinstance(ans, CompareAnswer):
+        for product in state["products"]:
+            quoted = _quoted_docs(product, ans.quotes, docs)
+            if not quoted:
+                log.info("比较题缺 %s 的原文依据，拒答：%s", product, [q.model_dump() for q in ans.quotes])
+                return {"outcome": "no_answer"}
+            if not any(d in cited for d in quoted):  # 模型漏引了这一款，补上
+                cited.append(quoted[0])
     citations = [
         {"chunk_id": d.id, "title": d.metadata["title"], "section": d.metadata["section"], "page": d.metadata["page"]}
         for d in cited

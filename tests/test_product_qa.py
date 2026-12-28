@@ -155,6 +155,14 @@ COMPARE, X1Q, X2Q = "X1 和 X2 哪个更轻？", "X1 有多重？", "X2 有多�
 SPLIT = SubQuestions(questions=[X1Q, X2Q])
 
 
+def x1_doc(i, text, score=0.8):
+    return doc(i, f"【Nimbo Air X1 使用说明书 > 3. 规格参数】\n{text}", score, doc_id="nimbo-air-x1")
+
+
+def x2_doc(i, text, score=0.8):
+    return doc(i, f"【Nimbo Swim X2 使用说明书 > 3. 规格参数】\n{text}", score)
+
+
 def comparing(split=SPLIT, **kw):
     return FakeLLM(compare_answer({"Nimbo Air X1": "X1 26 克", "Nimbo Swim X2": "X2 29 克"}), split=split, **kw)
 
@@ -178,7 +186,7 @@ def test_products_to_compare(q, expected):
 
 
 def test_compare_retrieves_each_product_and_merges_without_duplicates():
-    by_query = {X1Q: [doc(1, "X1 26 克", 0.8), doc(9, "两款都有", 0.4)], X2Q: [doc(2, "X2 29 克", 0.8), doc(9, "两款都有", 0.35)]}
+    by_query = {X1Q: [x1_doc(1, "X1 26 克"), x2_doc(9, "其他", 0.4)], X2Q: [x2_doc(2, "X2 29 克"), x2_doc(9, "其他", 0.35)]}
     out, _, retriever = run(comparing(), [], [HumanMessage(COMPARE)], by_query=by_query)
     assert sorted(retriever.seen) == [X1Q, X2Q]
     assert [d.id for d in out["docs"]] == ["c1", "c9", "c2"]
@@ -194,19 +202,23 @@ def test_compare_refuses_when_one_product_has_no_evidence(x2_docs):
     assert tickets.tickets[("th_1", "no_answer")]["summary"] == COMPARE
 
 
-@pytest.mark.parametrize("split", [
+BAD_SPLITS = [
     None,
     TimeoutError(),
-    SubQuestions(questions=[]),
-    SubQuestions(questions=[X1Q]),
-    SubQuestions(questions=[X1Q, "X1 多少克？"]),  # 漏了 X2
+    SubQuestions(questions=[X1Q]),  # 漏了 X2
+    SubQuestions(questions=[X1Q, "X1 多少克？"]),
     SubQuestions(questions=[X1Q, COMPARE]),  # 有一个问了两款
     SubQuestions(questions=[X1Q, X2Q, "X1 多大？", "X2 多大？"]),
-])
-def test_bad_split_falls_back_to_original_question(split):
-    llm = comparing(split)
-    out, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
+]
+
+
+@pytest.mark.parametrize("split", BAD_SPLITS)
+def test_bad_split_searches_original_question_but_stays_strict(split):
+    both, only_x1 = [x1_doc(1, "X1 26 克"), x2_doc(2, "X2 29 克")], [x1_doc(1, "X1 26 克")]
+    out, _, retriever = run(comparing(split), both, [HumanMessage(COMPARE)])
     assert retriever.seen == [COMPARE] and out["outcome"] == "answered"
+    out, _, _ = run(comparing(split), only_x1, [HumanMessage(COMPARE)])
+    assert out["outcome"] == "no_answer"
 
 
 def test_three_products_split_into_two_falls_back():
@@ -215,9 +227,18 @@ def test_three_products_split_into_two_falls_back():
     assert retriever.seen == [q]
 
 
-def test_phone_model_named_pro_is_not_split():
-    q = "X1 能连 iPhone 15 Pro 吗？"
-    out, _, retriever = run(comparing(SubQuestions(questions=[])), [doc(1, "x", 0.9)], [HumanMessage(q)])
+def test_known_phone_model_named_pro_does_not_look_like_a_comparison():
+    assert products_to_compare("X1 能连 iPhone 15 Pro 吗？") == set()
+    assert products_to_compare("X1 能连小米 15 Pro 吗") == set()
+    assert products_to_compare("X1 能连 MacBook Pro 吗") == set()
+    assert products_to_compare("X1 和 X2 哪个连 iPhone 15 Pro Max 更稳？") == {"x1", "x2"}
+    assert products_to_compare("iPhone 连 X1 和 Pro 哪个更稳？") == {"x1", "pro"}
+
+
+@pytest.mark.parametrize("questions", [[], ["X1 能连一加 12 Pro 吗？"]])
+def test_model_decides_other_phone_is_not_a_comparison(questions):
+    q = "X1 能连一加 12 Pro 吗？"
+    out, _, retriever = run(comparing(SubQuestions(questions=questions)), [doc(1, "x", 0.9)], [HumanMessage(q)])
     assert retriever.seen == [q] and out["outcome"] == "answered"
 
 
@@ -229,8 +250,10 @@ def test_ordinary_question_does_not_call_split():
 
 def test_follow_up_is_split_from_the_rewritten_question():
     history = [HumanMessage("X1 有多重"), AIMessage("26 克"), HumanMessage("那和 X2 比呢")]
-    _, _, retriever = run(comparing(rewrite=COMPARE), [doc(1, "x", 0.9)], history)
+    llm = comparing(rewrite=COMPARE)
+    _, _, retriever = run(llm, [doc(1, "x", 0.9)], history)
     assert sorted(retriever.seen) == [X1Q, X2Q]
+    assert COMPARE in llm.answer_prompts[0][1].content  # 只给「那和 X2 比呢」，模型不知道比什么
 
 
 def test_compare_answer_requires_evidence_for_every_product():
@@ -256,7 +279,8 @@ def test_split_retries_once_when_structured_output_missing():
     assert sorted(retriever.seen) == [X1Q, X2Q]
 
 
-BY_PRODUCT = {X1Q: [doc(1, "| 重量 | 26 克 |\n| 蓝牙版本 | 5.3 |", 0.8)], X2Q: [doc(2, "| 重量 | 29 克 |", 0.8)]}
+X1_SPEC, X2_SPEC = x1_doc(1, "| 重量 | 26 克 |\n| 蓝牙版本 | 5.3 |"), x2_doc(2, "| 重量 | 29 克 |")
+BY_PRODUCT = {X1Q: [X1_SPEC, X2_SPEC], X2Q: [X2_SPEC, X1_SPEC]}  # 真实检索里，两个子问题常查到对方的资料
 
 
 @pytest.mark.parametrize(("quotes", "outcome"), [
@@ -266,6 +290,9 @@ BY_PRODUCT = {X1Q: [doc(1, "| 重量 | 26 克 |\n| 蓝牙版本 | 5.3 |", 0.8)],
     ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": ""}, "no_answer"),
     ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "资料里没有提到重量"}, "no_answer"),  # 不是原文
     ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "重量 26 克"}, "no_answer"),  # 拿另一款的原文充数
+    ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "Nimbo Swim X2"}, "no_answer"),  # 只有产品名
+    ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "资料未提及；X2"}, "no_answer"),
+    ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "Nimbo Swim X2 使用说明书 > 3. 规格参数"}, "no_answer"),  # 只有标题
 ])
 def test_compare_needs_a_real_quote_for_every_product(quotes, outcome):
     out, _, _ = run(FakeLLM(compare_answer(quotes), split=SPLIT), [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
@@ -280,3 +307,17 @@ def test_malformed_answer_is_retried_then_refused(bad_replies, outcome):
     llm.with_structured_output = lambda schema, **_: RunnableLambda(lambda _: schema.model_validate(replies.pop(0)))
     out, _, _ = run(llm, [doc(1, "x", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
     assert out["outcome"] == outcome
+
+
+def test_policy_text_counts_as_evidence_for_any_product():
+    policy = doc(3, "整机保修 1 年", 0.8, doc_id="nimbo-service-policy")
+    llm = FakeLLM(compare_answer({"X1": "整机保修 1 年", "X2": "整机保修 1 年"}), split=SPLIT)
+    out, _, _ = run(llm, [policy], [HumanMessage("X1 和 X2 哪个保修更久？")])
+    assert out["outcome"] == "answered"
+
+
+@pytest.mark.parametrize("cited", [[], [1], [1, 2]])
+def test_compare_always_cites_every_product(cited):
+    answer = compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"}).model_copy(update={"cited": cited})
+    out, _, _ = run(FakeLLM(answer, split=SPLIT), [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
+    assert sorted(c["chunk_id"] for c in out["citations"]) == ["c1", "c2"]

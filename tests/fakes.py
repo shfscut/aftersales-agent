@@ -184,7 +184,7 @@ class InMemoryApprovalStore:
 
 class InMemoryThreads:
     def __init__(self):
-        self.ids, self.users, self.locked = {}, set(), set()
+        self.ids, self.users, self.locked, self.info = {}, set(), set(), {}
 
     async def create_user(self):
         self.users.add(uid := f"u_{len(self.users) + 1}")
@@ -198,10 +198,20 @@ class InMemoryThreads:
 
     async def create(self, user_id):
         self.ids[tid := f"th_{len(self.ids) + 1}"] = user_id
+        self.info[tid] = {"thread_id": tid, "title": None, "status": "active", "updated_at": 0}
         return tid
 
-    async def exists(self, thread_id):
-        return thread_id in self.ids
+    async def list(self, user_id):
+        mine = [t for tid, t in self.info.items() if self.ids[tid] == user_id and t["title"]]
+        return sorted(mine, key=lambda t: -t["updated_at"])
+
+    async def touch(self, thread_id, *, title=None, status=None):
+        t = self.info[thread_id]
+        t |= {"title": t["title"] or title, "status": status or t["status"],
+              "updated_at": max(x["updated_at"] for x in self.info.values()) + 1}
+
+    async def delete(self, thread_id):
+        del self.ids[thread_id], self.info[thread_id]
 
     @asynccontextmanager
     async def lock(self, thread_id, wait_s=0):

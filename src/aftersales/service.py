@@ -16,8 +16,10 @@ from typing import Any
 import psycopg
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.types import Command
+from psycopg.rows import dict_row
 
 from aftersales.biz.approvals import OrderBusy
+from aftersales.metering import TurnMeter
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +36,7 @@ class ThreadBusy(Exception):
 
 
 class PgThreads:
-    """用户、会话登记和会话锁。消息和槽位都在 checkpointer 里，这里只记录会话存在。"""
+    """用户、会话登记和会话锁。消息和槽位都在 checkpointer 里，这里只有归属和列表要显示的内容。"""
 
     def __init__(self, dsn: str):
         self.dsn = dsn
@@ -65,10 +67,25 @@ class PgThreads:
             await conn.execute("INSERT INTO biz.threads (thread_id, user_id) VALUES (%s, %s)", (thread_id, user_id))
         return thread_id
 
-    async def exists(self, thread_id: str) -> bool:
+    async def list(self, user_id: str) -> list[dict]:
+        """说过话的会话，最近的在前。"""
         async with await self._conn() as conn:
-            cur = await conn.execute("SELECT 1 FROM biz.threads WHERE thread_id = %s", (thread_id,))
-            return await cur.fetchone() is not None
+            conn.row_factory = dict_row
+            cur = await conn.execute(
+                """SELECT thread_id, title, status, updated_at FROM biz.threads
+                   WHERE user_id = %s AND title IS NOT NULL ORDER BY updated_at DESC LIMIT 100""", (user_id,))
+            return await cur.fetchall()
+
+    async def touch(self, thread_id: str, *, title: str | None = None, status: str | None = None) -> None:
+        """更新列表信息。标题只写一次。"""
+        async with await self._conn() as conn:
+            await conn.execute(
+                """UPDATE biz.threads SET title = COALESCE(title, %s), status = COALESCE(%s, status), updated_at = now()
+                   WHERE thread_id = %s""", (title, status, thread_id))
+
+    async def delete(self, thread_id: str) -> None:
+        async with await self._conn() as conn:
+            await conn.execute("DELETE FROM biz.threads WHERE thread_id = %s", (thread_id,))
 
     @asynccontextmanager
     async def lock(self, thread_id: str, wait_s: float = 0) -> AsyncIterator[None]:
@@ -102,8 +119,9 @@ class Conversations:
 
     async def run_turn(self, thread_id: str, graph_input) -> AsyncIterator[dict]:
         """跑一轮，产出 {"event", "data"}。调用方必须先拿到会话锁。"""
+        meter = TurnMeter()
         while True:
-            async for event in self._stream(thread_id, graph_input):
+            async for event in self._stream(thread_id, graph_input, meter):
                 yield event
             state = await self._state(thread_id)
             if not state.interrupts:
@@ -121,14 +139,26 @@ class Conversations:
         if not state.interrupts:
             for c in values.get("citations") or []:
                 yield {"event": "citation", "data": c}
+        await self._changed(thread_id, _status(state))
+        yield {"event": "meta", "data": meter.result(values.get("route"))}
         yield {"event": "done", "data": {"status": _status(state), "route": values.get("route"),
                                          "ticket_id": values.get("ticket_id")}}
 
-    async def _stream(self, thread_id: str, graph_input) -> AsyncIterator[dict]:
+    async def _changed(self, thread_id: str, status: str) -> None:
+        log.info("event=thread_status thread=%s status=%s", thread_id, status)
+        await self.threads.touch(thread_id, status=status)
+
+    async def delete(self, thread_id: str) -> None:
+        """删除会话和它的对话记录。工单、审批是业务记录，长期记忆属于用户，都保留。调用方必须先拿到会话锁。"""
+        await self.app.graph.checkpointer.adelete_thread(thread_id)  # 先删内容：中途失败时会话还在列表里，可以再删
+        await self.threads.delete(thread_id)
+        log.info("event=thread_deleted thread=%s", thread_id)
+
+    async def _stream(self, thread_id: str, graph_input, meter: TurnMeter) -> AsyncIterator[dict]:
         streamed: set[str] = set()  # 已经逐字发过的消息
         context = self.app.context(thread_id, await self.threads.owner(thread_id))
         async for ns, mode, chunk in self.app.graph.astream(
-                graph_input, self.app.config(thread_id), context=context,
+                graph_input, {**self.app.config(thread_id), "callbacks": [meter.usage]}, context=context,
                 stream_mode=["messages", "updates"], subgraphs=True):
             if mode == "messages":
                 msg, meta = chunk
@@ -141,6 +171,7 @@ class Conversations:
                 messages = _messages(update)
                 if ns and node == "model":
                     for m in messages:
+                        meter.saw_agent_message(m)
                         for c in getattr(m, "tool_calls", []):
                             if c["name"] not in APPROVAL_TOOLS:
                                 yield {"event": "tool_start", "data": {"id": c["id"], "name": c["name"]}}
@@ -220,6 +251,7 @@ class Conversations:
             {"messages": [AIMessage(text.format(ticket_id=ticket_id))], "ticket_id": ticket_id, "outcome": "handed_off",
              "order_id": approval["order_id"], "citations": []},
             as_node="aftersales")
+        await self._changed(thread_id, "handed_off")
         await self.approvals.mark_resumed(approval["approval_id"])
 
     async def remember(self, thread_id: str, message_id: str) -> None:

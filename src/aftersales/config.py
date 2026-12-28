@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     api_port: int = 8000
     supervisor_token: str = ""  # 审批接口用；不填则审批接口一律拒绝
 
+    # 模型单价，每百万 token；不填就不显示费用
+    cheap_price_in: float | None = None
+    cheap_price_out: float | None = None
+    strong_price_in: float | None = None
+    strong_price_out: float | None = None
+    price_currency: str = "¥"
+
     # 检索参数（用评测集调）
     vector_k: int = 10
     bm25_k: int = 10

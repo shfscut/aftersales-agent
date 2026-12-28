@@ -35,6 +35,7 @@ class World:
         self.tickets = InMemoryTicketService()
         self.store, self.extractions, self.memory_queue = InMemoryStore(), [], []
         self.saver, self.calls, self.queue, self.slow = InMemorySaver(), [], [], set()
+        self.headers, self.limited = {}, set()  # 会话 → 建它的用户的请求头；被限流的对象
         self.reply()
 
     def reply(self, *messages, timeout=0.05):
@@ -57,8 +58,11 @@ class World:
         async def enqueue_memory(thread_id, message_id):
             self.memory_queue.append((thread_id, message_id))
 
+        async def allow(who):
+            return who not in self.limited
+
         self.http = httpx.AsyncClient(base_url="http://t", transport=httpx.ASGITransport(
-            create_api(self.conv, supervisor_token="secret", enqueue=enqueue, enqueue_memory=enqueue_memory)))
+            create_api(self.conv, supervisor_token="secret", enqueue=enqueue, enqueue_memory=enqueue_memory, allow=allow)))
 
     def rma(self):
         return AIMessage("", tool_calls=[call("create_rma", {"order_id": self.order_id, "reason": "不想要了"})])
@@ -67,10 +71,17 @@ class World:
         return {"X-User-Id": (await self.http.post("/users")).json()["user_id"]}
 
     async def thread(self, user=None):
-        return (await self.http.post("/threads", headers=user or await self.user())).json()["thread_id"]
+        user = user or await self.user()
+        tid = (await self.http.post("/threads", headers=user)).json()["thread_id"]
+        self.headers[tid] = user
+        return tid
+
+    async def history(self, tid):
+        return (await self.http.get(f"/threads/{tid}/messages", headers=self.headers[tid])).json()
 
     async def send(self, tid, text=None):
-        r = await self.http.post(f"/threads/{tid}/messages", json={"text": text or f"订单 {self.order_id} 退货"})
+        r = await self.http.post(f"/threads/{tid}/messages", json={"text": text or f"订单 {self.order_id} 退货"},
+                                 headers=self.headers.get(tid))
         return r, parse_sse(r.text) if r.status_code == 200 else r.json()
 
     async def ask_return(self):
@@ -134,9 +145,9 @@ def test_normal_turn_streams_events_in_order(w):
         w.reply(AIMessage("", tool_calls=[call("query_order", {"order_id": w.order_id})]), AIMessage("查到了 你的订单"))
         _, events = await w.send(tid)
         names = [e for e, _ in events]
-        assert names[:2] == ["tool_start", "tool_end"] and names[-1] == "done" and set(names[2:-1]) == {"token"}
+        assert names[:2] == ["tool_start", "tool_end"] and names[-2:] == ["meta", "done"] and set(names[2:-2]) == {"token"}
         assert "".join(d["text"] for e, d in events if e == "token") == "查到了 你的订单"
-        history = (await w.http.get(f"/threads/{tid}/messages")).json()
+        history = await w.history(tid)
         assert history["status"] == "active" and [m["role"] for m in history["messages"]] == ["user", "assistant"]
     asyncio.run(go())
 
@@ -154,7 +165,7 @@ def test_fixed_reply_is_sent_as_token(w):
 def test_s3_return_waits_then_approve_resumes(w):
     async def go():
         tid, aid = await w.ask_return()
-        assert (await w.http.get(f"/threads/{tid}/messages")).json()["status"] == "waiting_approval"
+        assert (await w.history(tid))["status"] == "waiting_approval"
         r, body = await w.send(tid, "在吗")
         assert r.status_code == 409 and body["detail"]["approval_id"] == aid
         listed = (await w.http.get("/approvals?status=pending", headers=AUTH)).json()
@@ -166,7 +177,7 @@ def test_s3_return_waits_then_approve_resumes(w):
         assert await w.conv.resume_approval(aid) is True
         assert await w.conv.resume_approval(aid) is False  # 队列重复投递
         assert w.calls.count("create_rma") == 1 and (await w.approvals.get(aid))["resumed_at"]
-        history = (await w.http.get(f"/threads/{tid}/messages")).json()
+        history = await w.history(tid)
         assert history["status"] == "active" and history["messages"][-1]["text"] == "退货单已建好"
     asyncio.run(go())
 
@@ -241,7 +252,7 @@ def test_expired_approval_hands_off_without_model(w):
         await w.approvals.expire(aid)
         w.reply()  # 模型一次都不能被调用
         assert await w.conv.resume_approval(aid) is True
-        history = (await w.http.get(f"/threads/{tid}/messages")).json()
+        history = await w.history(tid)
         ticket = w.tickets.tickets[(tid, "approval_expired")]
         assert history["status"] == "handed_off" and ticket["ticket_id"] in history["messages"][-1]["text"]
         assert w.order_id in ticket["summary"] and "create_rma" not in w.calls
@@ -270,7 +281,7 @@ def test_worker_gives_up_with_ticket_after_retries(w):
         await w.decide(aid, "approve")
         w.reply()
         assert await resume_approval({"conversations": w.conv, "job_try": 4}, aid) == "gave_up"
-        history = (await w.http.get(f"/threads/{tid}/messages")).json()
+        history = await w.history(tid)
         assert history["status"] == "handed_off" and "请核对" in w.tickets.tickets[(tid, "resume_failed")]["summary"]
         assert await resume_approval({"conversations": w.conv, "job_try": 1}, aid) == "already_resumed"
     asyncio.run(go())
@@ -336,8 +347,59 @@ def test_user_id_is_required_and_must_exist(w):
     asyncio.run(go())
 
 
-def test_unknown_thread_is_404(w):
+def test_other_users_thread_looks_like_missing(w):
     async def go():
-        assert (await w.send("th_nope"))[0].status_code == 404
-        assert (await w.http.get("/threads/th_nope/messages")).status_code == 404
+        tid, _ = await w.ask_return()
+        stranger = await w.user()
+        for headers, code in ((stranger, 404), ({}, 401)):
+            url = f"/threads/{tid}/messages"
+            assert (await w.http.get(url, headers=headers)).status_code == code
+            assert (await w.http.post(url, json={"text": "在吗"}, headers=headers)).status_code == code
+            assert (await w.http.delete(f"/threads/{tid}", headers=headers)).status_code == code
+        assert (await w.http.get("/threads/th_nope/messages", headers=stranger)).status_code == 404
+        assert (await w.http.get("/threads", headers=stranger)).json() == []
+    asyncio.run(go())
+
+
+def test_thread_list_shows_title_status_and_latest_first(w):
+    async def go():
+        user = await w.user()
+        first, second, _unused = [await w.thread(user) for _ in range(3)]
+        w.reply(AIMessage("好的"), AIMessage("好的"), w.rma())
+        await w.send(first, f"订单 {w.order_id}\n左耳没声音")
+        await w.send(second, f"订单 {w.order_id} 好的")
+        await w.send(first)
+        listed = (await w.http.get("/threads", headers=user)).json()
+        assert [(t["thread_id"], t["title"], t["status"]) for t in listed] == [
+            (first, f"订单 {w.order_id} 左耳没声音", "waiting_approval"), (second, f"订单 {w.order_id} 好的", "active")]
+    asyncio.run(go())
+
+
+def test_delete_thread_removes_conversation_but_not_while_waiting(w):
+    async def go():
+        tid, aid = await w.ask_return()
+        user = w.headers[tid]
+        r = await w.http.delete(f"/threads/{tid}", headers=user)
+        assert r.status_code == 409 and r.json()["detail"]["approval_id"] == aid
+        w.reply(AIMessage("主管没有批准"))
+        await w.decide(aid, "reject")
+        assert (await w.http.delete(f"/threads/{tid}", headers=user)).status_code == 409  # 已决定、还没恢复
+        await w.conv.resume_approval(aid)
+        assert (await w.http.delete(f"/threads/{tid}", headers=user)).status_code == 204
+        assert (await w.conv._state(tid)).values == {}
+        assert (await w.http.get(f"/threads/{tid}/messages", headers=user)).status_code == 404
+        assert (await w.approvals.get(aid))["status"] == "rejected"  # 业务记录保留
+    asyncio.run(go())
+
+
+def test_rate_limit_is_per_user(w):
+    async def go():
+        tid, other = await w.thread(), await w.thread()
+        w.limited.add("user:" + w.headers[tid]["X-User-Id"])
+        w.reply(AIMessage("好的"))
+        r, _ = await w.send(tid)
+        assert r.status_code == 429 and r.headers["retry-after"] == "60"
+        assert (await w.send(other))[0].status_code == 200
+        w.limited.add("ip:127.0.0.1")
+        assert (await w.http.post("/users")).status_code == 429
     asyncio.run(go())

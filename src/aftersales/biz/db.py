@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS biz.threads (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE biz.threads ADD COLUMN IF NOT EXISTS user_id text REFERENCES biz.users;   -- M4 之前的会话为空，没有记忆
+-- 下面三列只给会话列表用；会话的真实状态以 checkpointer 为准
+ALTER TABLE biz.threads ADD COLUMN IF NOT EXISTS title text;                  -- 第一条用户消息；为空表示还没说过话
+ALTER TABLE biz.threads ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
+ALTER TABLE biz.threads ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS threads_by_user ON biz.threads (user_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS biz.approvals (
     approval_id   text PRIMARY KEY,

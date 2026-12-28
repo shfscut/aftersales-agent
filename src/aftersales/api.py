@@ -1,9 +1,9 @@
-"""HTTP API（FastAPI）。M3 只有审批用得到的接口（D33）。
+"""HTTP API（FastAPI）。
 
     uv run python -m aftersales.api     # 或 make api，默认 http://127.0.0.1:8000/docs
 
-发消息返回 SSE：token、tool_start、tool_end、citation、interrupt、error、done。
-用户号由 POST /users 生成，之后放在请求头 X-User-Id（D47）。
+发消息返回 SSE：token、tool_start、tool_end、citation、interrupt、meta、error、done。
+用户号由 POST /users 生成，之后放在请求头 X-User-Id（D47）。别人的会话一律当作不存在（404）。
 审批接口要带主管令牌：Authorization: Bearer <SUPERVISOR_TOKEN>（D32）。
 """
 
@@ -27,10 +27,13 @@ from aftersales.app import build_app
 from aftersales.biz.approvals import ApprovalStore
 from aftersales.checkpoint import open_storage
 from aftersales.config import get_settings
+from aftersales.ratelimit import allow
 from aftersales.service import Conversations, PgThreads, ThreadBusy
 from aftersales.worker import enqueue_remember, enqueue_resume, redis_settings
 
 log = logging.getLogger(__name__)
+
+TITLE_CHARS = 30
 
 
 class MessageIn(BaseModel):
@@ -51,19 +54,32 @@ def approval_out(a: dict) -> dict:
 
 def create_api(conversations: Conversations | None = None, *, supervisor_token: str = "",
                enqueue: Callable[[str], Awaitable[None]] | None = None,
-               enqueue_memory: Callable[[str, str], Awaitable[None]] | None = None, lifespan=None) -> FastAPI:
+               enqueue_memory: Callable[[str, str], Awaitable[None]] | None = None,
+               allow: Callable[[str], Awaitable[bool]] | None = None, lifespan=None) -> FastAPI:
     api = FastAPI(title="Nimbo 售后客服", lifespan=lifespan)
     api.state.conversations = conversations
     api.state.enqueue = enqueue
     api.state.enqueue_memory = enqueue_memory
+    api.state.allow = allow
 
     def get_conversations(request: Request) -> Conversations:
         return request.app.state.conversations
 
     Conv = Annotated[Conversations, Depends(get_conversations)]
 
-    async def known_thread(thread_id: str, conv: Conv) -> str:
-        if not await conv.threads.exists(thread_id):
+    async def current_user(conv: Conv, x_user_id: Annotated[str, Header()] = "") -> str:
+        if not x_user_id or not await conv.threads.user_exists(x_user_id):
+            raise HTTPException(401, "请先用 POST /users 取得用户号，放在请求头 X-User-Id")
+        return x_user_id
+
+    User = Annotated[str, Depends(current_user)]
+
+    async def limit(request: Request, who: str) -> None:
+        if not await request.app.state.allow(who):
+            raise HTTPException(429, "发得太快了，请过一分钟再试", headers={"Retry-After": "60"})
+
+    async def known_thread(thread_id: str, user_id: User, conv: Conv) -> str:
+        if await conv.threads.owner(thread_id) != user_id:
             raise HTTPException(404, "没有这个会话")
         return thread_id
 
@@ -81,15 +97,14 @@ def create_api(conversations: Conversations | None = None, *, supervisor_token: 
                 cred.credentials.encode(), supervisor_token.encode()):
             raise HTTPException(401, "需要主管令牌", headers={"WWW-Authenticate": "Bearer"})
 
-    async def current_user(conv: Conv, x_user_id: Annotated[str, Header()] = "") -> str:
-        if not x_user_id or not await conv.threads.user_exists(x_user_id):
-            raise HTTPException(401, "请先用 POST /users 取得用户号，放在请求头 X-User-Id")
-        return x_user_id
-
-    User = Annotated[str, Depends(current_user)]
+    def check_not_waiting(approval: dict | None, message: str) -> None:
+        if approval:
+            raise HTTPException(409, {"message": message, "approval_id": approval["approval_id"]})
 
     @api.post("/users", status_code=201)
-    async def create_user(conv: Conv) -> dict:
+    async def create_user(conv: Conv, request: Request) -> dict:
+        # 不限的话，换用户号就能绕过每个用户的限流
+        await limit(request, f"ip:{request.client.host if request.client else 'unknown'}")
         return {"user_id": await conv.threads.create_user()}
 
     @api.get("/memory")
@@ -104,17 +119,26 @@ def create_api(conversations: Conversations | None = None, *, supervisor_token: 
     async def create_thread(user_id: User, conv: Conv) -> dict:
         return {"thread_id": await conv.threads.create(user_id)}
 
+    @api.get("/threads")
+    async def list_threads(user_id: User, conv: Conv) -> list[dict]:
+        return await conv.threads.list(user_id)
+
+    @api.delete("/threads/{thread_id}", status_code=204)
+    async def delete_thread(thread_id: Annotated[str, Depends(locked_thread)], conv: Conv) -> None:
+        check_not_waiting(await conv.pending(thread_id), "退货申请正在等主管审批，会话暂时不能删除")
+        await conv.delete(thread_id)
+
     @api.get("/threads/{thread_id}/messages")
     async def get_messages(thread_id: Annotated[str, Depends(known_thread)], conv: Conv) -> dict:
         return await conv.history(thread_id)
 
     @api.post("/threads/{thread_id}/messages")
     async def post_message(body: MessageIn, thread_id: Annotated[str, Depends(locked_thread)], conv: Conv,
-                           request: Request):
+                           user_id: User, request: Request):
+        await limit(request, f"user:{user_id}")
         # 图挂起时发新消息会让审批悄悄丢失（D14），必须在进图之前拦住
-        if approval := await conv.pending(thread_id):
-            raise HTTPException(409, {"message": "退货申请正在等主管审批，暂时不能发新消息",
-                                      "approval_id": approval["approval_id"]})
+        check_not_waiting(await conv.pending(thread_id), "退货申请正在等主管审批，暂时不能发新消息")
+        await conv.threads.touch(thread_id, title=" ".join(body.text.split())[:TITLE_CHARS])
 
         message = HumanMessage(body.text, id=str(uuid.uuid4()))
 
@@ -144,6 +168,7 @@ def create_api(conversations: Conversations | None = None, *, supervisor_token: 
             if await conv.approvals.get(approval_id) is None:
                 raise HTTPException(404, "没有这条审批")
             raise HTTPException(409, "这条审批已经处理过，或已过期")
+        log.info("event=approval_decided approval=%s status=%s", approval_id, approval["status"])
         try:
             await request.app.state.enqueue(approval_id)
         except Exception:  # 决定已经写库，入队失败不影响结果：worker 的 sweep 会补上
@@ -163,12 +188,15 @@ async def lifespan(api: FastAPI):
         redis = await create_pool(redis_settings())
         api.state.enqueue = lambda approval_id: enqueue_resume(redis, approval_id)
         api.state.enqueue_memory = lambda thread_id, message_id: enqueue_remember(redis, thread_id, message_id)
+        api.state.allow = lambda who: allow(redis, who)
         yield
         await redis.aclose()
 
 
 def main() -> None:
     s = get_settings()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     uvicorn.run(create_api(supervisor_token=s.supervisor_token, lifespan=lifespan), host=s.api_host, port=s.api_port)
 
 

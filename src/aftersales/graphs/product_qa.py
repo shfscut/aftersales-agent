@@ -21,7 +21,7 @@ from langchain_core.retrievers import BaseRetriever
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from aftersales.biz.tickets import TicketService
 
@@ -66,7 +66,7 @@ answer 必须给出那一种的完整步骤，不能只给通用步骤，也不�
 
 ANSWER_COMPARE = """
 这个问题在比较多款产品，以这一条为准：不填 quote，改填 quotes，每款产品一条，从这一款的资料里逐字摘出回答问题的原文，cited 填全。
-某一款的资料没写，就把它的 quote 留空，answerable 填 false：和问题无关的原文不算依据，
+某一款的资料没写，就把它的 quote 留空，answerable 填 false。原文必须直接写到要比较的那一项，和问题无关的、要靠别的参数推断的都不算依据，
 不能只答其中一款，也不能从「没写」推断「不支持」「不能用」。
 """
 
@@ -227,7 +227,11 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     prompt = [SystemMessage(system), HumanMessage(question)]
     ans: Answer | CompareAnswer | None = None
     for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，解析结果为 None
-        ans = structured.invoke(prompt)
+        try:
+            ans = structured.invoke(prompt)
+        except ValidationError as e:  # 漏填必填字段，和没拿到结果一样处理
+            log.warning("回答的结构不完整：%s", e)
+            ans = None
         if ans is not None and ans.answerable and not ans.answer.strip():
             ans = None  # 说能回答却没写回答，和没拿到结果一样处理
         if ans is not None:

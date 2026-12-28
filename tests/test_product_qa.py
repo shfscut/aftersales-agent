@@ -270,3 +270,13 @@ BY_PRODUCT = {X1Q: [doc(1, "| 重量 | 26 克 |\n| 蓝牙版本 | 5.3 |", 0.8)],
 def test_compare_needs_a_real_quote_for_every_product(quotes, outcome):
     out, _, _ = run(FakeLLM(compare_answer(quotes), split=SPLIT), [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
     assert out["outcome"] == outcome
+
+
+@pytest.mark.parametrize(("bad_replies", "outcome"), [(1, "answered"), (2, "no_answer")])
+def test_malformed_answer_is_retried_then_refused(bad_replies, outcome):
+    """模型漏填 answerable 时，解析会抛 ValidationError，不能变成系统错误。"""
+    llm = FakeLLM()
+    replies = [{"answer": "可以"}] * bad_replies + [{"answer": "可以", "answerable": True, "cited": [1]}]
+    llm.with_structured_output = lambda schema, **_: RunnableLambda(lambda _: schema.model_validate(replies.pop(0)))
+    out, _, _ = run(llm, [doc(1, "x", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
+    assert out["outcome"] == outcome

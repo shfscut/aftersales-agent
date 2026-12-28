@@ -19,6 +19,7 @@ from aftersales.graphs.product_qa import (
     ProductQuote,
     QAContext,
     SubQuestions,
+    asks_which_has,
     build_product_qa_graph,
     on_topic,
     products_to_compare,
@@ -353,16 +354,19 @@ def test_empty_split_is_asked_again():
     assert sorted(retriever.seen) == [X1Q, X2Q]
 
 
-# --- 哪款有某个功能：有原文的直接答，没写的如实说没提到 ---
+# --- 哪款有某个功能：只给顾客看核对过的说明书原文，不用模型的结论 ---
 
 WHICH = "哪款支持无线充电？"
 F1, F2, FP = "X1 支持无线充电吗？", "X2 支持无线充电吗？", "Pro 支持无线充电吗？"
 WHICH_SPLIT = SubQuestions(questions=[F1, F2, FP], which_has=True)
 PRO_QI = doc(3, "【Nimbo Pro 使用说明书 > 3. 规格参数】\n| 无线充电 | 支持 Qi 标准 |", 0.9, doc_id="nimbo-pro")
-X1_CABLE = x1_doc(1, "使用磁吸充电线充电")
+X1_CABLE = x1_doc(1, "没有充电盒，使用磁吸充电线充电。双麦克风，通话降噪")
 X2_SILENT = x2_doc(2, "约 2 小时充满", 0.1)  # 低于阈值：这一款没写，不该拦住整个问题
 WHICH_DOCS = {F1: [X1_CABLE, PRO_QI], F2: [X2_SILENT], FP: [PRO_QI]}
 PRO_YES = ("Pro", "无线充电 | 支持 Qi 标准", True, "Nimbo Pro 支持 Qi 无线充电。")
+X1_BLANK, X2_BLANK = ("X1", "", False, ""), ("X2", "", False, "")
+PRO_TEXT = "Nimbo Pro 支持，说明书写的是「无线充电：支持 Qi 标准」。"
+OTHERS_UNKNOWN = "Nimbo Air X1 和 Nimbo Swim X2 没有查到明确说明，如需确认可以转人工客服。"
 
 
 def feature_answer(*items):
@@ -375,77 +379,98 @@ def ask_which(*items, question=WHICH, split=WHICH_SPLIT, by_query=WHICH_DOCS):
     return out
 
 
-def test_which_product_answers_known_one_and_says_others_not_mentioned():
-    out = ask_which(PRO_YES)
-    assert out["outcome"] == "answered"
-    text = out["messages"][-1].content
-    assert text == "Nimbo Pro 支持 Qi 无线充电。Nimbo Air X1 和 Nimbo Swim X2 的说明书里没有提到，如需确认可以转人工客服。"
+def test_which_product_answers_known_one_and_admits_the_rest():
+    out = ask_which(PRO_YES, X1_BLANK, X2_BLANK)
+    assert out["messages"][-1].content == PRO_TEXT + OTHERS_UNKNOWN
     assert [c["chunk_id"] for c in out["citations"]] == ["c3"]
 
 
 @pytest.mark.parametrize("x1", [
-    ("X1", "使用磁吸充电线充电", False, "X1 不支持无线充电。"),  # 原文没有否定，不能推断
-    ("X1", "使用磁吸充电线充电", True, "X1 用充电线充电，不支持无线充电。"),  # supported 和话对不上
     ("X1", "支持 Qi 标准", True, "X1 支持无线充电。"),  # 拿 Pro 的原文充数
     ("X1", "", False, "X1 不支持无线充电。"),
+    ("X1", "", True, "只有 X1 支持无线充电。"),
+    ("X1", "没有充电盒，使用磁吸充电线充电；支持无线充电", True, "X1 支持无线充电。"),  # 真原文里夹了一句编的
+    ("X1", "双麦克风", True, "X1 有双麦克风。"),  # 原文是真的，答的是别的功能
 ])
-def test_which_product_never_turns_silence_into_a_claim(x1):
-    text = ask_which(PRO_YES, x1)["messages"][-1].content
-    assert "Nimbo Air X1 和 Nimbo Swim X2 的说明书里没有提到" in text and "不支持" not in text
+def test_which_product_drops_unverified_or_unrelated_items(x1):
+    assert ask_which(PRO_YES, x1, X2_BLANK)["messages"][-1].content == PRO_TEXT + OTHERS_UNKNOWN
 
 
-def test_which_product_states_explicit_no():
-    x1_no = x1_doc(1, "X1 不支持无线充电")
-    out = ask_which(("X1", "X1 不支持无线充电", False, "Nimbo Air X1 不支持"), PRO_YES,
-                    by_query={F1: [x1_no], F2: [X2_SILENT], FP: [PRO_QI]})
-    assert out["messages"][-1].content.startswith(
-        "Nimbo Pro 支持 Qi 无线充电。Nimbo Air X1 的说明书写的是「X1 不支持无线充电」。Nimbo Swim X2 的说明书里没有提到")
-    assert [c["chunk_id"] for c in out["citations"]] == ["c3", "c1"]
+@pytest.mark.parametrize("supported", [True, False])
+def test_which_product_shows_the_quote_not_the_models_conclusion(supported):
+    """「没有充电盒」不等于不支持无线充电，用充电线也不等于支持：只引原文。"""
+    x1 = ("X1", "没有充电盒，使用磁吸充电线充电", supported, "Nimbo Air X1 的无线充电情况。")
+    text = ask_which(PRO_YES, x1, X2_BLANK)["messages"][-1].content
+    assert "Nimbo Air X1 的说明书写的是「没有充电盒，使用磁吸充电线充电」。" in text and "X1 支持" not in text
+
+
+def test_similar_feature_is_never_called_supported():
+    x1 = ("X1", "双麦克风，通话降噪", True, "Nimbo Air X1 支持主动降噪。")
+    pro = ("Pro", "", False, "")
+    text = ask_which(x1, X2_BLANK, pro, question="哪款支持主动降噪？")["messages"][-1].content
+    assert text.startswith("Nimbo Air X1 的说明书写的是「双麦克风，通话降噪」。") and "支持" not in text
+
+
+NO_SWIM = {F1: [x1_doc(1, "X1 不支持游泳，也不能在淋浴时佩戴")], F2: [x2_doc(2, "可以在游泳时佩戴，不能用于潜水")],
+           FP: [doc(3, "耳机不能游泳、淋浴佩戴", 0.9, doc_id="nimbo-pro")]}
+X1_NO = ("X1", "X1 不支持游泳", False, "X1 不能游泳。")
+PRO_NO = ("Pro", "耳机不能游泳", False, "Pro 不能游泳。")
+
+
+def test_which_product_states_explicit_no_and_keeps_a_yes_with_caveat():
+    x2 = ("X2", "可以在游泳时佩戴，不能用于潜水", True, "X2 可以游泳，不能潜水。")
+    out = ask_which(X1_NO, x2, PRO_NO, question="哪款能游泳？", by_query=NO_SWIM)
+    assert out["messages"][-1].content == (
+        "Nimbo Swim X2 的说明书写的是「可以在游泳时佩戴，不能用于潜水」。"
+        "Nimbo Air X1 的说明书写的是「X1 不支持游泳」。Nimbo Pro 的说明书写的是「耳机不能游泳」。")
+    assert [c["chunk_id"] for c in out["citations"]] == ["c2", "c1", "c3"]
+
+
+def test_every_product_explicitly_ruled_out_is_still_an_answer():
+    split = SubQuestions(questions=[F1, FP], which_has=True)
+    out = ask_which(X1_NO, PRO_NO, question="X1 和 Pro 哪个能游泳？", split=split, by_query=NO_SWIM)
+    assert out["outcome"] == "answered"
 
 
 @pytest.mark.parametrize("items", [
     [],
-    [("Pro", "支持主动降噪", True, "Pro 支持。")],  # 原文是编的
-    [("Pro", "支持 Qi 标准", True, "Pro 支持，X1 不支持。")],  # 一句话里带上了别的产品
-    [("Pro", "支持 Qi 标准", True, "")],
+    [X1_BLANK, X2_BLANK, ("Pro", "支持主动降噪", True, "Pro 支持无线充电。")],  # 原文是编的
+    [X1_BLANK, X2_BLANK, ("Pro", "支持", True, "Pro 支持无线充电。")],  # 太短，什么都能对上
+    [("X1", "没有充电盒", False, "X1 不支持无线充电。"), X2_BLANK, ("Pro", "", False, "")],  # 只排除了一款
+    [PRO_YES, X1_BLANK],  # 漏了 X2，重试后还是漏
 ])
-def test_which_product_refuses_when_no_product_is_confirmed(items):
+def test_which_product_refuses_when_nothing_is_confirmed(items):
     assert ask_which(*items)["outcome"] == "no_answer"
-
-
-def test_which_product_refuses_when_only_some_are_ruled_out():
-    out = ask_which(("X1", "X1 不支持无线充电", False, "X1 不支持。"),
-                    by_query={F1: [x1_doc(1, "X1 不支持无线充电")], F2: [X2_SILENT], FP: [PRO_QI]})
-    assert out["outcome"] == "no_answer"
 
 
 def test_which_product_refuses_when_nothing_passes_the_gate():
     low = {F1: [x1_doc(1, "x", 0.1)], F2: [X2_SILENT], FP: []}
-    assert ask_which(PRO_YES, by_query=low)["outcome"] == "no_answer"
+    assert ask_which(PRO_YES, X1_BLANK, X2_BLANK, by_query=low)["outcome"] == "no_answer"
 
 
-@pytest.mark.parametrize("question", ["哪款最轻？", "哪款续航更长？", "X1、X2 和 Pro 都支持无线充电吗？"])
-def test_comparing_values_stays_strict_even_if_model_says_which_has(question):
-    llm = FakeLLM(compare_answer({"Pro": "支持 Qi 标准"}), split=WHICH_SPLIT)
-    by_query = {F1: [X1_CABLE], F2: [x2_doc(2, "约 2 小时充满")], FP: [PRO_QI]}
-    out, _, _ = run(llm, [], [HumanMessage(question)], by_query=by_query)
-    assert out["outcome"] == "no_answer"
+@pytest.mark.parametrize("question", [
+    "哪款最轻？", "哪款续航更长？", "X1、X2 和 Pro 都支持无线充电吗？",
+    "哪款续航长？", "哪款便宜", "哪款充电快一点？", "X1 和 X2 哪个轻？", "哪款音质好呢？",
+])
+def test_value_questions_are_not_which_has(question):
+    assert not asks_which_has(question)
 
 
-def test_which_product_accepts_harmless_negative_wording():
-    """「可以不带手机」不是在说不支持。"""
-    out = ask_which(("Pro", "支持 Qi 标准", True, "Nimbo Pro 可以不插线充电。"))
-    assert out["messages"][-1].content.startswith("Nimbo Pro 可以不插线充电。")
+@pytest.mark.parametrize("question", ["哪款有快充？", "哪款能更新固件？", "哪款有低延迟模式？", "X1 和 Pro 哪个支持无线充电？"])
+def test_feature_questions_are_which_has(question):
+    assert asks_which_has(question)
 
 
-@pytest.mark.parametrize("supported", [False, True])
-def test_which_product_quotes_the_manual_instead_of_inferring_no(supported):
-    """原文否定的是充电盒，不是无线充电：只引原文，不用模型的结论。"""
-    no_case = x1_doc(1, "| 充电 | 没有充电盒，使用磁吸充电线 |")
-    out = ask_which(PRO_YES, ("X1", "充电 | 没有充电盒，使用磁吸充电线", supported, "X1 不支持无线充电。"),
-                    by_query={F1: [no_case], F2: [X2_SILENT], FP: [PRO_QI]})
-    text = out["messages"][-1].content
-    assert "Nimbo Air X1 的说明书写的是「充电：没有充电盒，使用磁吸充电线」。" in text and "不支持" not in text
+@pytest.mark.parametrize(("question", "sentence", "same"), [
+    ("哪款支持 LE Audio？", "Nimbo Pro 支持 LE Audio。", True),
+    ("哪款能不带手机直接听歌？", "Nimbo Swim X2 可以不连手机播放音乐。", True),
+    ("Nimbo 哪几款耳机能连两台设备？", "Nimbo Pro 支持同时连接 2 台设备。", True),
+    ("哪几款有快充？", "Nimbo Pro 支持快充。", True),
+    ("哪款支持主动降噪？", "Nimbo Pro 支持 Qi 无线充电。", False),
+    ("哪款耳机支持 NFC？", "Nimbo Pro 耳机支持 LE Audio。", False),
+])
+def test_on_topic(question, sentence, same):
+    assert on_topic(question, sentence) is same
 
 
 def test_split_is_deterministic_first_then_retries_with_default_sampling():
@@ -460,24 +485,6 @@ def test_split_is_deterministic_first_then_retries_with_default_sampling():
     llm.with_structured_output = structured
     _, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
     assert seen == [0, None] and sorted(retriever.seen) == [X1Q, X2Q]
-
-
-def test_which_product_refuses_an_answer_about_another_feature():
-    """原文是真的，但答的不是用户问的功能。"""
-    out = ask_which(PRO_YES, question="哪款支持主动降噪？")
-    assert out["outcome"] == "no_answer"
-
-
-@pytest.mark.parametrize(("question", "sentence", "same"), [
-    ("哪款支持 LE Audio？", "Nimbo Pro 支持 LE Audio。", True),
-    ("哪款能不带手机直接听歌？", "Nimbo Swim X2 可以不连手机播放音乐。", True),
-    ("Nimbo 哪几款耳机能连两台设备？", "Nimbo Pro 支持同时连接 2 台设备。", True),
-    ("哪几款有快充？", "Nimbo Pro 支持快充。", True),
-    ("哪款支持主动降噪？", "Nimbo Pro 支持 Qi 无线充电。", False),
-    ("哪款耳机支持 NFC？", "Nimbo Pro 耳机支持 LE Audio。", False),
-])
-def test_on_topic(question, sentence, same):
-    assert on_topic(question, sentence) is same
 
 
 CONTRADICTORY = compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"}).model_copy(update={"answerable": False})

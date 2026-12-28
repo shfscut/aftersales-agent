@@ -6,7 +6,7 @@
 
 split 平时什么都不做；问题在比较多款产品时，每款拆一个子问题，分别检索、分别过闸门，
 generate 再核对每一款都有自己说明书里的原文。拆不出来就按原问题检索，但核对照做。
-例外是「哪款支持无线充电」：有原文的直接答，没写的如实说没提到，不要求每款都有依据。
+例外是「哪款支持无线充电」：有原文的直接答，其余如实说没查到，不要求每款都有依据。
 
 依赖（检索器、模型、工单服务）通过 LangGraph 的 context_schema 在调用时注入，
 图本身不持有任何外部连接，测试时直接换成假的。no_answer 节点是异步的（工单走 MCP），整图用 ainvoke 调用。
@@ -43,12 +43,13 @@ _COMMON_WORDS_RE = re.compile(r"nimbo|air|swim|x1|x2|pro|哪[一几]?[款个]|�
 _ALL_PRODUCTS_RE = re.compile(r"三款|哪款|哪一款|哪几款|每款")
 
 _WHICH_RE = re.compile(r"哪(?:一|几)?(?:款|个)")
-_SUPERLATIVE_RE = re.compile(r"最|更|比")
+_VALUE_RE = re.compile(  # 比高低的问法：「最」「更」，或以「轻」「便宜」这类词收尾
+    r"最|更(?![新换改])|比|(?:长|短|轻|重|快|慢|便宜|贵|高|低|大|小|多|少|久|好)(?:一点|一些|点|些)?[呢啊呀]?[\s？?。]*$")
 _NEGATION_RE = re.compile(r"不|没有|未|无(?!线)")
-_DENIES_RE = re.compile(r"不支持|不能|不可以|不具备|没有|无法")  # 「可以不带手机」不算
 
+SUPPORTED_TEXT = "{product} 支持，说明书写的是「{quote}」。"
 MANUAL_SAYS_TEXT = "{product} 的说明书写的是「{quote}」。"
-NOT_MENTIONED_TEXT = "{products}的说明书里没有提到，如需确认可以转人工客服。"
+NOT_FOUND_TEXT = "{products} 没有查到明确说明，如需确认可以转人工客服。"
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
 NO_ANSWER_TEXT_NO_TICKET = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。转人工系统暂时不可用，请稍后再试或拨打客服热线。"
 
@@ -112,7 +113,7 @@ class ProductQuote(BaseModel):
 
 
 class CompareAnswer(BaseModel):
-    """比较题用：每款产品单独摘原文，由代码核对，不靠模型自觉（_verified）。字段顺序同 Answer。"""
+    """比较题用：每款产品单独摘原文，由代码核对，不靠模型自觉（_quoted_docs）。字段顺序同 Answer。"""
 
     quotes: list[ProductQuote] = Field(default_factory=list, description="每款产品一条")
     answer: str = Field(default="", description="给用户的回答")
@@ -128,7 +129,7 @@ class ProductFeature(BaseModel):
 
 
 class FeatureAnswer(BaseModel):
-    """「哪款有某功能」用：每款一句，由代码核对后拼成回答，没写的那款不会被说成不支持。"""
+    """「哪款有某功能」用：顾客只会看到核对过的原文；sentence 只用来检查有没有答非所问。"""
 
     products: list[ProductFeature] = Field(default_factory=list, description="每款产品一条")
 
@@ -196,9 +197,9 @@ def _covers(questions: list[str], products: set[str]) -> bool:
     return 2 <= len(questions) <= 3 and all(len(a) == 1 for a in asked) and set().union(*asked) == products
 
 
-def _asks_which_has(query: str) -> bool:
+def asks_which_has(query: str) -> bool:
     """模型说是「哪款有某功能」还不够，问法也得像；比高低的一律从严。"""
-    return bool(_WHICH_RE.search(query)) and not _SUPERLATIVE_RE.search(query)
+    return bool(_WHICH_RE.search(query)) and not _VALUE_RE.search(query)
 
 
 def _not_comparing(questions: list[str], products: set[str]) -> bool:
@@ -225,7 +226,7 @@ def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
         if out is None:
             continue
         if _covers(out.questions, products):
-            return {"queries": out.questions, "products": sorted(products), "which_has": out.which_has and _asks_which_has(query)}
+            return {"queries": out.questions, "products": sorted(products), "which_has": out.which_has and asks_which_has(query)}
         not_comparing = _not_comparing(out.questions, products)
     # 模型最后认为不是比较题，就按普通问题处理；否则是没拆成，仍按比较题从严回答
     return {"queries": [query], "products": [] if not_comparing else sorted(products)}
@@ -259,15 +260,20 @@ def _plain(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
-def _verified(product: str, quotes: Sequence[ProductQuote | ProductFeature], docs: list[Document]) -> list[tuple[str, Document]]:
-    """这一款的原文里，哪几段确实出自资料，各在哪一条。
+def _quote_parts(product: str, quotes: Sequence[ProductQuote | ProductFeature]) -> list[str]:
+    """模型给这一款摘的原文，按句拆开；只有产品名或标题的不算。"""
+    return [part for q in quotes if products_in(q.product) == {product}
+            for part in _QUOTE_SPLIT_RE.split(_QUOTE_NOISE_RE.sub("\n", q.quote)) if _plain(_PRODUCT_NAME_RE.sub("", part))]
 
-    只认这一款的说明书和不分产品的售后政策；只有产品名或标题不算。
-    """
-    parts = [part for q in quotes if products_in(q.product) == {product}
-             for part in _QUOTE_SPLIT_RE.split(_QUOTE_NOISE_RE.sub("\n", q.quote)) if _plain(_PRODUCT_NAME_RE.sub("", part))]
-    own = [d for d in docs if products_in(d.metadata["doc_id"]) <= {product}]
-    return [(part, d) for d in own for part in parts if _plain(part) in _plain(_HEADING_RE.sub("", d.page_content))]
+
+def _source_of(part: str, product: str, docs: list[Document]) -> Document | None:
+    """这句原文出自哪条资料。只认这一款的说明书和不分产品的售后政策。"""
+    own = (d for d in docs if products_in(d.metadata["doc_id"]) <= {product})
+    return next((d for d in own if _plain(part) in _plain(_HEADING_RE.sub("", d.page_content))), None)
+
+
+def _quoted_docs(product: str, quotes: list[ProductQuote], docs: list[Document]) -> list[Document]:
+    return [d for part in _quote_parts(product, quotes) if (d := _source_of(part, product, docs))]
 
 
 def _citations(docs: list[Document]) -> list[dict]:
@@ -291,13 +297,18 @@ def _ask[T: BaseModel](llm: Any, schema: type[T], prompt: list, complete: Callab
     return None
 
 
+def _asked_words(question: str) -> list[str]:
+    """问题问的是什么：去掉产品名和「支持」「哪款」这类词。"""
+    words = (_plain(w) for w in re.split(r"[\W_]+", _COMMON_WORDS_RE.sub(" ", question)))
+    return [w for w in words if len(w) >= 2]
+
+
 def on_topic(question: str, sentence: str) -> bool:
-    """回答里有没有出现问题问的那个功能：去掉产品名和「支持」这类词后，至少有两个字连着相同。
+    """句子说的是不是问题问的那件事：至少有两个字连着相同（英文要整个词）。
 
     换了说法会误判成跑题而拒答，宁可转人工，也不答非所问。
     """
-    words = [_plain(w) for w in re.split(r"[\W_]+", _COMMON_WORDS_RE.sub(" ", question))]
-    pairs = {w[i:i + 2] for w in words if not w.isascii() for i in range(len(w) - 1)} | {w for w in words if w and w.isascii()}
+    pairs = {p for w in _asked_words(question) for p in ([w] if w.isascii() else [w[i:i + 2] for i in range(len(w) - 1)])}
     return any(pair in _plain(sentence) for pair in pairs)
 
 
@@ -306,33 +317,38 @@ def _readable(quote: str) -> str:
     return re.sub(r"\s*[|｜]\s*", "：", quote.strip(" |｜，、"))
 
 
+def _manual_says(item: ProductFeature, product: str, state: QAState) -> tuple[str, Document] | None:
+    """这一款给顾客看的话：只用核对过的原文，不用模型的结论。有一句对不上，或答的不是用户问的，就不用。"""
+    parts = _quote_parts(product, [item])
+    sources = [_source_of(part, product, state["docs"]) for part in parts]
+    shown = [(part, d) for part, d in zip(parts, sources, strict=True) if d and len(_plain(part)) >= 4]  # 「不支持」这种太短，到处都能对上
+    if not shown or None in sources or not on_topic(state["query"], item.sentence):
+        return None
+    shown = ([s for s in shown if on_topic(state["query"], s[0])] or shown)[:2]
+    quote = "；".join(_readable(part) for part, _ in shown)
+    asked = _asked_words(state["query"])
+    # 原文里完整写了问的功能、又没有否定词，才说「支持」：问「主动降噪」，「通话降噪」不算
+    certain = item.supported and asked and all(w in _plain(quote) for w in asked) and not _NEGATION_RE.search(quote)
+    return (SUPPORTED_TEXT if certain else MANUAL_SAYS_TEXT).format(product=PRODUCTS[product], quote=quote), shown[0][1]
+
+
 def _which_has(ans: FeatureAnswer, state: QAState) -> dict:
-    """有原文的每款一句，其余说没提到；没有一款确认有用户问的这个功能就拒答。"""
-    yes, no, unknown, cited = [], [], [], []
+    """每款一句原文，其余说没查到。没有一款说有、又没有全部排除，就拒答。"""
+    yes, no, unknown = [], [], []
     for product in sorted(state["products"], key=list(PRODUCTS).index):
-        name = PRODUCTS[product]
-        item = next((i for i in ans.products if products_in(i.product) == {product}), None)
-        found = _verified(product, [item], state["docs"]) if item else []
-        if item and (not item.supported or _DENIES_RE.search(item.sentence)):
-            # 要说「不」时只引原文，不用模型的结论：「没有充电盒」不等于「不支持无线充电」
-            found = [(part, d) for part, d in found if _NEGATION_RE.search(part)]
-            sentence = MANUAL_SAYS_TEXT.format(product=name, quote=_readable(found[0][0])) if found else ""
+        item = next(i for i in ans.products if products_in(i.product) == {product})
+        said = _manual_says(item, product, state)
+        if said is None:
+            unknown.append(PRODUCTS[product])
         else:
-            sentence = item.sentence.strip().rstrip("。") if item else ""
-            sentence = f"{sentence}。" if sentence and products_in(sentence) <= {product} else ""
-        if not item or not found or not sentence:
-            unknown.append(name)
-            continue
-        (yes if item.supported else no).append((sentence, found[0][1]))
-    if not any(on_topic(state["query"], sentence) for sentence, _ in yes):
+            (yes if item.supported else no).append(said)
+    if not yes and unknown:
         log.info("没有一款确认有这个功能，拒答：%s", ans.model_dump())
         return {"outcome": "no_answer"}
     text = "".join(sentence for sentence, _ in yes + no)
     if unknown:
-        text += NOT_MENTIONED_TEXT.format(products=" 和 ".join(unknown) + " ")
-    for _, d in yes + no:
-        if d not in cited:
-            cited.append(d)
+        text += NOT_FOUND_TEXT.format(products=" 和 ".join(unknown))
+    cited = list({d.id: d for _, d in yes + no}.values())
     return {"messages": [AIMessage(text)], "citations": _citations(cited), "outcome": "answered"}
 
 
@@ -352,13 +368,14 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     prompt = [SystemMessage(system), HumanMessage(question)]
 
     if which_has:
-        features = _ask(llm, FeatureAnswer, prompt, lambda a: a.products)
+        features = _ask(llm, FeatureAnswer, prompt, lambda a: all(
+            any(products_in(i.product) == {p} for i in a.products) for p in state["products"]))  # 漏了一款不算完整
         return _which_has(features, state) if features else {"outcome": "no_answer"}
 
     def complete(a: Answer | CompareAnswer) -> bool:
         if isinstance(a, CompareAnswer) and not a.quotes:
             return False  # 一条原文都没摘就下结论
-        if isinstance(a, CompareAnswer) and not a.answerable and all(_verified(p, a.quotes, docs) for p in state["products"]):
+        if isinstance(a, CompareAnswer) and not a.answerable and all(_quoted_docs(p, a.quotes, docs) for p in state["products"]):
             return False  # 每款都摘到了原文，却说答不了，自相矛盾
         return not a.answerable or bool(a.answer.strip())  # 说能回答却没写回答，也算不完整
 
@@ -368,7 +385,7 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     cited = [docs[i - 1] for i in dict.fromkeys(ans.cited) if 1 <= i <= len(docs)]
     if isinstance(ans, CompareAnswer):
         for product in state["products"]:
-            quoted = [d for _, d in _verified(product, ans.quotes, docs)]
+            quoted = _quoted_docs(product, ans.quotes, docs)
             if not quoted:
                 log.info("比较题缺 %s 的原文依据，拒答：%s", product, [q.model_dump() for q in ans.quotes])
                 return {"outcome": "no_answer"}

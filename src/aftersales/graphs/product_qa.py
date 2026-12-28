@@ -39,6 +39,7 @@ _PRODUCT_NAME_RE = re.compile(r"nimbo|air|swim|x1|x2|pro", re.I)
 _HEADING_RE = re.compile(r"\A【.*】\n")  # 切块时加的「【说明书 > 章节】」，见 rag/documents.py
 _QUOTE_NOISE_RE = re.compile(r"\[\d+\]|Nimbo[^>\n]*说明书\s*>[^：:】\n]*[：:】]?")  # 模型摘抄时带上的资料编号、章节标题
 _QUOTE_SPLIT_RE = re.compile(r"[\n。；;…]|\.{3}")
+_COMMON_WORDS_RE = re.compile(r"nimbo|air|swim|x1|x2|pro|哪[一几]?[款个]|耳机|产品|支持|可以|能够?|功能|有|吗|呢|的", re.I)
 _ALL_PRODUCTS_RE = re.compile(r"三款|哪款|哪一款|哪几款|每款")
 
 _WHICH_RE = re.compile(r"哪(?:一|几)?(?:款|个)")
@@ -64,8 +65,8 @@ SPLIT_PROMPT = """Nimbo 有三款耳机：Nimbo Air X1、Nimbo Swim X2、Nimbo P
 直接问要比较的那一项，不要带「哪个更」「比」这类说法。
 例：「X1 和 X2 哪个更轻」→「X1 有多重？」「X2 有多重？」
 不是在比较这几款产品时（例如 Pro 指的是手机型号），questions 留空。
-which_has：问「哪款有某个功能、能做某件事」（例如「哪款支持无线充电」）填 true；
-要比较数值、高低、快慢、价格才能回答的（例如「哪款更轻」「哪款便宜」「哪款延迟低」）填 false。"""
+which_has：问哪款有某个功能、能做某件事，填 true；要比较数值、高低、快慢、价格才能回答的，填 false。
+子问题只能问用户问的那一项，不要换成别的。"""
 ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资料回答用户问题，按顺序填写：
 1. quote：先从资料里摘出能回答问题的原文（可以是表格里的一行）；找不到就留空。
 2. answer：根据摘出的原文，用简洁的中文回答；不要提「资料」「编号」等字眼。
@@ -90,7 +91,7 @@ ANSWER_COMPARE = """
 ANSWER_FEATURE = """
 用户在问哪款产品有某个功能，以这一条为准：不按上面的 quote、answer 填，改填 products，每款产品一条，各看各的资料：
 - quote：从这一款的资料里逐字摘出直接写到这个功能的原文。没写就留空；写的是相近但不同的功能也留空
-  （例如问主动降噪，资料只写了通话降噪；问无线充电，资料只写了用充电线）。
+  （好比问手表能不能测血压，资料只写了测血氧，就算没写）。
 - supported：原文说有或能，填 true；原文明确说不支持、不能，填 false。
 - sentence：根据原文用一句话回答这一款有没有这个功能，写全产品名，不要提到其他产品；quote 留空时也留空。
 """
@@ -290,13 +291,23 @@ def _ask[T: BaseModel](llm: Any, schema: type[T], prompt: list, complete: Callab
     return None
 
 
+def on_topic(question: str, sentence: str) -> bool:
+    """回答里有没有出现问题问的那个功能：去掉产品名和「支持」这类词后，至少有两个字连着相同。
+
+    换了说法会误判成跑题而拒答，宁可转人工，也不答非所问。
+    """
+    words = [_plain(w) for w in re.split(r"[\W_]+", _COMMON_WORDS_RE.sub(" ", question))]
+    pairs = {w[i:i + 2] for w in words if not w.isascii() for i in range(len(w) - 1)} | {w for w in words if w and w.isascii()}
+    return any(pair in _plain(sentence) for pair in pairs)
+
+
 def _readable(quote: str) -> str:
     """表格行「| 多点连接 | 不支持 |」→「多点连接：不支持」。"""
     return re.sub(r"\s*[|｜]\s*", "：", quote.strip(" |｜，、"))
 
 
 def _which_has(ans: FeatureAnswer, state: QAState) -> dict:
-    """有原文的每款一句，其余说没提到；没有一款确认有这个功能就拒答。"""
+    """有原文的每款一句，其余说没提到；没有一款确认有用户问的这个功能就拒答。"""
     yes, no, unknown, cited = [], [], [], []
     for product in sorted(state["products"], key=list(PRODUCTS).index):
         name = PRODUCTS[product]
@@ -313,7 +324,7 @@ def _which_has(ans: FeatureAnswer, state: QAState) -> dict:
             unknown.append(name)
             continue
         (yes if item.supported else no).append((sentence, found[0][1]))
-    if not yes:
+    if not any(on_topic(state["query"], sentence) for sentence, _ in yes):
         log.info("没有一款确认有这个功能，拒答：%s", ans.model_dump())
         return {"outcome": "no_answer"}
     text = "".join(sentence for sentence, _ in yes + no)
@@ -347,6 +358,8 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     def complete(a: Answer | CompareAnswer) -> bool:
         if isinstance(a, CompareAnswer) and not a.quotes:
             return False  # 一条原文都没摘就下结论
+        if isinstance(a, CompareAnswer) and not a.answerable and all(_verified(p, a.quotes, docs) for p in state["products"]):
+            return False  # 每款都摘到了原文，却说答不了，自相矛盾
         return not a.answerable or bool(a.answer.strip())  # 说能回答却没写回答，也算不完整
 
     ans = _ask(llm, CompareAnswer if comparing else Answer, prompt, complete)

@@ -20,6 +20,7 @@ from aftersales.graphs.product_qa import (
     QAContext,
     SubQuestions,
     build_product_qa_graph,
+    on_topic,
     products_to_compare,
 )
 
@@ -459,3 +460,38 @@ def test_split_is_deterministic_first_then_retries_with_default_sampling():
     llm.with_structured_output = structured
     _, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
     assert seen == [0, None] and sorted(retriever.seen) == [X1Q, X2Q]
+
+
+def test_which_product_refuses_an_answer_about_another_feature():
+    """原文是真的，但答的不是用户问的功能。"""
+    out = ask_which(PRO_YES, question="哪款支持主动降噪？")
+    assert out["outcome"] == "no_answer"
+
+
+@pytest.mark.parametrize(("question", "sentence", "same"), [
+    ("哪款支持 LE Audio？", "Nimbo Pro 支持 LE Audio。", True),
+    ("哪款能不带手机直接听歌？", "Nimbo Swim X2 可以不连手机播放音乐。", True),
+    ("Nimbo 哪几款耳机能连两台设备？", "Nimbo Pro 支持同时连接 2 台设备。", True),
+    ("哪几款有快充？", "Nimbo Pro 支持快充。", True),
+    ("哪款支持主动降噪？", "Nimbo Pro 支持 Qi 无线充电。", False),
+    ("哪款耳机支持 NFC？", "Nimbo Pro 耳机支持 LE Audio。", False),
+])
+def test_on_topic(question, sentence, same):
+    assert on_topic(question, sentence) is same
+
+
+CONTRADICTORY = compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"}).model_copy(update={"answerable": False})
+
+
+@pytest.mark.parametrize(("replies", "outcome", "left_over"), [
+    ([CONTRADICTORY, compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"})], "answered", 0),
+    ([CONTRADICTORY, CONTRADICTORY], "no_answer", 0),
+    # 有一款没有原文，说答不了是对的，不再问
+    ([compare_answer({"X1": "重量 26 克", "X2": ""}).model_copy(update={"answerable": False}), BLANK], "no_answer", 1),
+])
+def test_compare_refusal_that_contradicts_its_quotes_is_retried(replies, outcome, left_over):
+    llm, left = FakeLLM(), list(replies)
+    llm.with_structured_output = lambda schema, **_: RunnableLambda(
+        lambda _: SPLIT if schema is SubQuestions else left.pop(0))
+    out, _, _ = run(llm, [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
+    assert out["outcome"] == outcome and len(left) == left_over

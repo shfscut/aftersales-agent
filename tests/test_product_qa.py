@@ -445,3 +445,17 @@ def test_which_product_quotes_the_manual_instead_of_inferring_no(supported):
                     by_query={F1: [no_case], F2: [X2_SILENT], FP: [PRO_QI]})
     text = out["messages"][-1].content
     assert "Nimbo Air X1 的说明书写的是「充电：没有充电盒，使用磁吸充电线」。" in text and "不支持" not in text
+
+
+def test_split_is_deterministic_first_then_retries_with_default_sampling():
+    """默认随机度下，模型偶尔把「主动降噪」拆成「价格」；用 0 又可能反复拿不到结果，所以只有第一次用 0。"""
+    llm, seen = comparing(), []
+
+    def structured(schema, **kw):
+        if schema is not SubQuestions:
+            return RunnableLambda(lambda _: llm.answer)
+        return RunnableLambda(lambda _: seen.append(kw.get("temperature")) or (SPLIT if len(seen) == 2 else None))
+
+    llm.with_structured_output = structured
+    _, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
+    assert seen == [0, None] and sorted(retriever.seen) == [X1Q, X2Q]

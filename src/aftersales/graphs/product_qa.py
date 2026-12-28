@@ -210,9 +210,10 @@ def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
     products = products_to_compare(query)
     if not products:
         return {"queries": [query], "products": []}
-    llm = runtime.context.llm.with_structured_output(SubQuestions, method="function_calling")
     not_comparing = False
-    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具、漏拆一款，或该拆却留空
+    # 第一次不要随机性，否则偶尔会跑题（问降噪，拆成价格）；没拿到结果再用默认值重试
+    for sampling in ({"temperature": 0}, {}):  # 模型偶尔不调用结构化输出的工具、漏拆一款，或该拆却留空
+        llm = runtime.context.llm.with_structured_output(SubQuestions, method="function_calling", **sampling)
         try:
             out: SubQuestions | None = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
         except ValidationError:

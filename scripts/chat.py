@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from aftersales.app import build_app
-from aftersales.checkpoint import open_checkpointer
+from aftersales.checkpoint import open_storage
 
 # langgraph 序列化 context 时的类型提示警告，不影响运行
 warnings.filterwarnings("ignore", message="Pydantic serializer warnings")
@@ -62,7 +62,7 @@ def _resume_command(pending, text: str) -> Command | None:
     return Command(resume={pending.id: {"decisions": [decision]}})
 
 
-async def turn(app, thread_id: str, text: str, quiet: bool) -> None:
+async def turn(app, thread_id: str, text: str, quiet: bool, user: str | None = None) -> None:
     pending = (await app.graph.aget_state(app.config(thread_id))).interrupts
     graph_input = {"messages": [HumanMessage(text)]}
     if pending:
@@ -75,10 +75,10 @@ async def turn(app, thread_id: str, text: str, quiet: bool) -> None:
         print("（现在没有待审批的申请）\n")
         return
     if quiet:
-        await app.graph.ainvoke(graph_input, app.config(thread_id), context=app.context(thread_id))
+        await app.graph.ainvoke(graph_input, app.config(thread_id), context=app.context(thread_id, user))
     else:
         # subgraphs=True：节点内部调用的子图（product_qa、aftersales agent）的每一步也流出来
-        async for ns, chunk in app.graph.astream(graph_input, app.config(thread_id), context=app.context(thread_id),
+        async for ns, chunk in app.graph.astream(graph_input, app.config(thread_id), context=app.context(thread_id, user),
                                                  stream_mode="updates", subgraphs=True):
             for node, update in chunk.items():
                 _show_update(ns, node, update)
@@ -92,6 +92,9 @@ async def turn(app, thread_id: str, text: str, quiet: bool) -> None:
     print(f"\n助手：{out['messages'][-1].content}")
     print(f"（route={out.get('route')} outcome={out.get('outcome')} order_id={out.get('order_id')} "
           f"ticket_id={out.get('ticket_id')}）\n")
+    if user:  # 正式环境由 worker 做；命令行里直接抽取
+        ai = [m.text for m in out["messages"][:-1] if isinstance(m, AIMessage) and m.text]
+        print(f"（记忆：{(await app.memories.learn(user, text, ai[-1] if ai else '')).as_prompt() or '无'}）\n")
 
 
 async def main() -> None:
@@ -99,18 +102,20 @@ async def main() -> None:
     ap.add_argument("messages", nargs="*", help="依次发送的用户消息；不给就进入交互模式")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--thread", help="接着已有的会话")
+    ap.add_argument("--user", help="带长期记忆，任意名字；同名用户在新会话里也记得")
     args = ap.parse_args()
-    async with open_checkpointer() as saver:
-        await chat(await build_app(checkpointer=saver), args)
+    async with open_storage() as storage:
+        await chat(await build_app(storage.checkpointer, storage.store), args)
 
 
 async def chat(app, args) -> None:
     thread_id = args.thread or f"cli-{uuid.uuid4().hex[:8]}"
+    user = f"cli:{args.user}" if args.user else None
     print(f"thread_id={thread_id}\n")
     if args.messages:
         for text in args.messages:
             print(f"用户：{text}")
-            await turn(app, thread_id, text, args.quiet)
+            await turn(app, thread_id, text, args.quiet, user)
         return
     while True:
         try:
@@ -120,7 +125,7 @@ async def chat(app, args) -> None:
         if text in ("exit", "quit"):
             break
         if text:
-            await turn(app, thread_id, text, args.quiet)
+            await turn(app, thread_id, text, args.quiet, user)
 
 
 if __name__ == "__main__":

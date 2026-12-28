@@ -16,6 +16,7 @@ from aftersales.config import get_settings
 from aftersales.graphs.aftersales import build_aftersales_agent
 from aftersales.graphs.main import AppContext, build_main_graph
 from aftersales.llm import get_chat_model
+from aftersales.memory import Memories
 from aftersales.rag.retrievers import build_retriever
 
 
@@ -37,9 +38,10 @@ class App:
     tickets: McpTicketService
     router_llm: object
     qa_llm: object
+    memories: Memories | None = None
 
-    def context(self, thread_id: str) -> AppContext:
-        return AppContext(thread_id=thread_id, router_llm=self.router_llm, qa_llm=self.qa_llm,
+    def context(self, thread_id: str, user_id: str | None = None) -> AppContext:
+        return AppContext(thread_id=thread_id, user_id=user_id, router_llm=self.router_llm, qa_llm=self.qa_llm,
                           retriever=self.retriever, tickets=self.tickets,
                           no_answer_threshold=get_settings().no_answer_threshold)
 
@@ -49,7 +51,7 @@ class App:
         return {"configurable": {"thread_id": thread_id}, "run_name": "aftersales_turn"}
 
 
-async def build_app(checkpointer=None) -> App:
+async def build_app(checkpointer=None, store=None) -> App:
     s = get_settings()
     tools = await load_mcp_tools()
     cheap = get_chat_model("cheap")
@@ -59,5 +61,6 @@ async def build_app(checkpointer=None) -> App:
     # 路由输出很短，正常 1–3 秒；网关偶发卡顿时 10 秒超时重试 1 次，不硬等 60 秒
     router_llm = get_chat_model("cheap", timeout=10, max_retries=1)
     qa_llm = get_chat_model("cheap", timeout=20, max_retries=1)  # 问答回答短，正常 2–5 秒
-    return App(graph=build_main_graph(agent, checkpointer=checkpointer), retriever=build_retriever("hybrid_rerank"),
-               tickets=McpTicketService(ticket_tool), router_llm=router_llm, qa_llm=qa_llm)
+    return App(graph=build_main_graph(agent, checkpointer=checkpointer, store=store), retriever=build_retriever("hybrid_rerank"),
+               tickets=McpTicketService(ticket_tool), router_llm=router_llm, qa_llm=qa_llm,
+               memories=Memories(store, qa_llm) if store is not None else None)

@@ -26,7 +26,11 @@ MAX_PARSE_ATTEMPTS = 2
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
 NO_ANSWER_TEXT_NO_TICKET = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。转人工系统暂时不可用，请稍后再试或拨打客服热线。"
 
-REWRITE_PROMPT = """把用户最后一个问题改写成一个独立、完整的检索问题：补全指代的产品名和上下文，只输出改写后的问题。"""
+REWRITE_PROMPT = """把用户最后一个问题改写成一个独立、完整的检索问题：补全指代的产品名和上下文，只输出改写后的问题。{memory}"""
+REWRITE_MEMORY = """
+已知用户的情况：{memory}。只在问题没说清产品或手机系统、而答案取决于它时，用来补全
+（连接、配对、传歌这类操作取决于手机系统）；问题已经说明的以问题为准。
+拥有多款产品时不要替用户选。"""
 
 ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资料回答用户问题，按顺序填写：
 1. quote：先从资料里摘出能回答问题的原文（可以是表格里的一行）；找不到就留空。
@@ -35,8 +39,13 @@ ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资
    资料完全没有涉及，或只讲了别的产品而没有讲用户问的这款，才填 false，不要猜。
    资料没写某个功能或状态，不能推断为「不支持」「没有」，也填 false。
 4. cited：quote 来自哪几条资料的编号。
-
+{memory}
 {context}"""
+ANSWER_MEMORY = """
+已知用户的情况：{memory}。资料里有按手机系统分别写的步骤时，quote 要摘用户对应的那一种，
+answer 必须给出那一种的完整步骤，不能只给通用步骤，也不要给另一种；和问题冲突时以问题为准。
+这些情况只用来选择内容，不能当作资料来回答问题。
+"""
 
 
 class Answer(BaseModel):
@@ -64,6 +73,7 @@ class QAContext:
     tickets: TicketService
     thread_id: str
     no_answer_threshold: float = 0.05
+    memory: str = ""  # 用户的长期记忆，空表示没有
 
 
 def _last_question(state: QAState) -> str:
@@ -72,9 +82,11 @@ def _last_question(state: QAState) -> str:
 
 def rewrite(state: QAState, runtime: Runtime[QAContext]) -> dict:
     question = _last_question(state)
-    if sum(isinstance(m, HumanMessage) for m in state["messages"]) == 1:
-        return {"query": question}  # 单轮不需要改写，省一次模型调用
-    msg = runtime.context.llm.invoke([SystemMessage(REWRITE_PROMPT), *state["messages"]])
+    memory = runtime.context.memory
+    if sum(isinstance(m, HumanMessage) for m in state["messages"]) == 1 and not memory:
+        return {"query": question}  # 单轮、没有记忆时不需要改写，省一次模型调用
+    prompt = REWRITE_PROMPT.format(memory=REWRITE_MEMORY.format(memory=memory) if memory else "")
+    msg = runtime.context.llm.invoke([SystemMessage(prompt), *state["messages"]])
     return {"query": msg.content.strip() or question}
 
 
@@ -94,10 +106,17 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     docs = state["docs"]
     context = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs, start=1))
     structured = runtime.context.llm.with_structured_output(Answer, method="function_calling")
-    prompt = [SystemMessage(ANSWER_PROMPT.format(context=context)), HumanMessage(_last_question(state))]
+    memory = runtime.context.memory
+    system = ANSWER_PROMPT.format(context=context, memory=ANSWER_MEMORY.format(memory=memory) if memory else "")
+    question = _last_question(state)
+    if memory:  # 改写时已经按记忆补全了产品和手机系统，一起给模型，它才会选对那一份步骤
+        question = f"{question}\n（补全后的问题：{state['query']}）"
+    prompt = [SystemMessage(system), HumanMessage(question)]
     ans: Answer | None = None
     for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，解析结果为 None
         ans = structured.invoke(prompt)
+        if ans is not None and ans.answerable and not ans.answer.strip():
+            ans = None  # 说能回答却没写回答，和没拿到结果一样处理
         if ans is not None:
             break
     if ans is None or not ans.answerable:  # 仍然拿不到就按拒答处理，不把半成品给用户

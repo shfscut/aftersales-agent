@@ -6,6 +6,7 @@
       ToolFailureHandoff  awrap_tool_call：每个工具 5s 超时、重试 1 次；仍失败 → 标记 tool_failure
                           abefore_model：发现 tool_failure → 代码建工单 + 固定话术，直接结束，不交给模型
       SlotFiller          awrap_tool_call：从工具参数和结果把订单号、产品、故障、保修结论写进 state
+      MemoryPrompt        awrap_model_call：把用户的长期记忆接在系统提示词后面
       ModelFallback       强模型失败降级到便宜模型
       ModelCallLimit      防止模型反复调工具死循环
 
@@ -29,7 +30,7 @@ from langchain.agents.middleware import (
     hook_config,
 )
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.tools import BaseTool, tool
 from langgraph.runtime import Runtime
@@ -88,6 +89,7 @@ class AgentContext:
     tickets: TicketService
     retriever: BaseRetriever
     no_answer_threshold: float = 0.05
+    memory: str = ""  # 用户的长期记忆，空表示没有
 
 
 # ---------- 进程内工具 ----------
@@ -124,6 +126,22 @@ async def create_ticket(reason: str, summary: str, runtime: ToolRuntime[Any, Any
 
 def warranty_slot(data: dict) -> dict:
     return {k: data[k] for k in ("in_warranty", "return_eligible", "exchange_eligible", "summary") if k in data}
+
+
+MEMORY_PROMPT = """
+
+已知用户的情况（以前会话里记下的）：{memory}。
+用来少问一遍、选对步骤；和用户现在说的冲突时以现在说的为准。它不能代替订单查询，也不能用来判断保修和退换资格。"""
+
+
+class MemoryPrompt(AgentMiddleware[AftersalesState, AgentContext]):
+    """把长期记忆接在系统提示词后面。不写进 messages：不进会话历史，用户删除记忆后立即失效。"""
+
+    async def awrap_model_call(self, request, handler):
+        if memory := request.runtime.context.memory:
+            text = SYSTEM_PROMPT + MEMORY_PROMPT.format(memory=memory)
+            request = request.override(system_message=SystemMessage(text))
+        return await handler(request)
 
 
 class ToolFailureHandoff(AgentMiddleware[AftersalesState, AgentContext]):
@@ -288,6 +306,7 @@ def build_aftersales_agent(model, mcp_tools: list[BaseTool], fallback_model=None
         ReturnGate(check_warranty, timeout_s=tool_timeout_s),
         ToolFailureHandoff(timeout_s=tool_timeout_s),
         SlotFiller(),
+        MemoryPrompt(),
     ]
     if fallback_model is not None:
         middleware.append(ModelFallbackMiddleware(fallback_model))

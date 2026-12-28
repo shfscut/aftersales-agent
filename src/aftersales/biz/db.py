@@ -46,10 +46,16 @@ CREATE TABLE IF NOT EXISTS biz.tickets (
     UNIQUE (thread_id, reason)
 );
 
+CREATE TABLE IF NOT EXISTS biz.users (
+    user_id     text PRIMARY KEY,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS biz.threads (
     thread_id   text PRIMARY KEY,
     created_at  timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE biz.threads ADD COLUMN IF NOT EXISTS user_id text REFERENCES biz.users;   -- M4 之前的会话为空，没有记忆
 
 CREATE TABLE IF NOT EXISTS biz.approvals (
     approval_id   text PRIMARY KEY,

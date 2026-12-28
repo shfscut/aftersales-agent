@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from aftersales.biz.tickets import TicketService
 from aftersales.graphs.aftersales import AgentContext
 from aftersales.graphs.product_qa import QAContext, build_product_qa_graph
+from aftersales.memory import load_profile
 
 Route = Literal["product_qa", "aftersales", "out_of_scope"]
 # [State, Context, Input, Output]：只限定 context；输入带自定义槽位，用 Any 避免误报
@@ -80,6 +81,7 @@ class AppContext:
     retriever: BaseRetriever
     tickets: TicketService
     no_answer_threshold: float = 0.05
+    user_id: str | None = None  # 没有就不读长期记忆
 
 
 def _router_context(state: AppState) -> str:
@@ -114,10 +116,17 @@ def _new_messages(before: list, after: list) -> list:
     return after[len(before):]
 
 
+async def _memory(runtime: Runtime[AppContext]) -> str:
+    """每轮现读，不存进 state：用户删除记忆后，旧会话里也不会再出现。"""
+    if runtime.store is None or runtime.context.user_id is None:
+        return ""
+    return (await load_profile(runtime.store, runtime.context.user_id)).as_prompt()
+
+
 async def product_qa(state: AppState, runtime: Runtime[AppContext]) -> dict:
     ctx = runtime.context
     qa_ctx = QAContext(retriever=ctx.retriever, llm=ctx.qa_llm, tickets=ctx.tickets, thread_id=ctx.thread_id,
-                       no_answer_threshold=ctx.no_answer_threshold)
+                       no_answer_threshold=ctx.no_answer_threshold, memory=await _memory(runtime))
     out = await _qa_graph.ainvoke({"messages": state["messages"]}, context=qa_ctx)
     update = {"messages": _new_messages(state["messages"], out["messages"]), "citations": out.get("citations", []),
               "outcome": out.get("outcome", "answered")}
@@ -130,7 +139,7 @@ def make_aftersales_node(agent: AftersalesAgent):
     async def aftersales(state: AppState, runtime: Runtime[AppContext]) -> dict:
         ctx = runtime.context
         agent_ctx = AgentContext(thread_id=ctx.thread_id, tickets=ctx.tickets, retriever=ctx.retriever,
-                                 no_answer_threshold=ctx.no_answer_threshold)
+                                 no_answer_threshold=ctx.no_answer_threshold, memory=await _memory(runtime))
         slots = {k: state[k] for k in SLOTS if k in state}
         out = await agent.ainvoke({"messages": state["messages"], **slots, "citations": []}, context=agent_ctx)
         update = {k: out[k] for k in SLOTS if out.get(k)}  # agent 里没填的槽位是空值，不写回
@@ -151,7 +160,7 @@ async def out_of_scope(state: AppState) -> dict:
 _qa_graph = build_product_qa_graph()
 
 
-def build_main_graph(agent: AftersalesAgent, checkpointer=None):
+def build_main_graph(agent: AftersalesAgent, checkpointer=None, store=None):
     g = StateGraph(AppState, context_schema=AppContext)
     g.add_node(router)
     g.add_node(product_qa)
@@ -161,4 +170,4 @@ def build_main_graph(agent: AftersalesAgent, checkpointer=None):
     g.add_conditional_edges("router", pick_route)
     for n in ("product_qa", "aftersales", "out_of_scope"):
         g.add_edge(n, END)
-    return g.compile(checkpointer=checkpointer)
+    return g.compile(checkpointer=checkpointer, store=store)

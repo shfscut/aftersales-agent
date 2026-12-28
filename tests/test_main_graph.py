@@ -3,39 +3,20 @@
 import asyncio
 
 from langchain_core.messages import AIMessage, HumanMessage
-from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import InMemorySaver
 
 from aftersales.biz.tickets import InMemoryTicketService
 from aftersales.graphs.aftersales import build_aftersales_agent
 from aftersales.graphs.main import OUT_OF_SCOPE_TEXT, AppContext, RouteDecision, build_main_graph
 from aftersales.graphs.product_qa import Answer
-from tests.fakes import FakeRetriever, call, fake_mcp_tools, manual_doc, scripted
-
-
-class FakeStructuredLLM:
-    """按顺序返回结构化结果；路由和产品问答都只用到 with_structured_output。None 模拟模型没调用工具。"""
-
-    def __init__(self, *outputs):
-        self.outputs = list(outputs)
-        self.prompts = []
-
-    def with_structured_output(self, schema, **_):
-        def run(prompt):
-            self.prompts.append(prompt)
-            return self.outputs.pop(0)
-
-        async def arun(prompt):
-            return run(prompt)
-
-        return RunnableLambda(run, afunc=arun)
+from tests.fakes import FakeRetriever, FakeStructuredLLM, call, fake_mcp_tools, manual_doc, scripted
 
 
 def make(agent_model, router_outputs, qa_outputs=()):
     agent = build_aftersales_agent(agent_model, fake_mcp_tools(), tool_timeout_s=0.05)
     graph = build_main_graph(agent, checkpointer=InMemorySaver())
-    router = FakeStructuredLLM(*router_outputs)
-    ctx = AppContext(thread_id="th_1", router_llm=router, qa_llm=FakeStructuredLLM(*qa_outputs),
+    router = FakeStructuredLLM(router_outputs)
+    ctx = AppContext(thread_id="th_1", router_llm=router, qa_llm=FakeStructuredLLM(qa_outputs),
                      retriever=FakeRetriever(docs=[manual_doc()]), tickets=InMemoryTicketService())
     cfg = {"configurable": {"thread_id": "th_1"}}
 

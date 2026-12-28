@@ -34,7 +34,7 @@ class ThreadBusy(Exception):
 
 
 class PgThreads:
-    """会话登记和会话锁。消息和槽位都在 checkpointer 里，这里只记录会话存在。"""
+    """用户、会话登记和会话锁。消息和槽位都在 checkpointer 里，这里只记录会话存在。"""
 
     def __init__(self, dsn: str):
         self.dsn = dsn
@@ -42,10 +42,27 @@ class PgThreads:
     async def _conn(self) -> psycopg.AsyncConnection:
         return await psycopg.AsyncConnection.connect(self.dsn, autocommit=True)
 
-    async def create(self) -> str:
+    async def create_user(self) -> str:
+        user_id = f"u_{uuid.uuid4().hex}"  # 同样没有登录：谁拿着用户号，谁就能读这份记忆
+        async with await self._conn() as conn:
+            await conn.execute("INSERT INTO biz.users (user_id) VALUES (%s)", (user_id,))
+        return user_id
+
+    async def user_exists(self, user_id: str) -> bool:
+        async with await self._conn() as conn:
+            cur = await conn.execute("SELECT 1 FROM biz.users WHERE user_id = %s", (user_id,))
+            return await cur.fetchone() is not None
+
+    async def owner(self, thread_id: str) -> str | None:
+        async with await self._conn() as conn:
+            cur = await conn.execute("SELECT user_id FROM biz.threads WHERE thread_id = %s", (thread_id,))
+            row = await cur.fetchone()
+            return row[0] if row else None
+
+    async def create(self, user_id: str) -> str:
         thread_id = f"th_{uuid.uuid4().hex}"  # 没有登录，会话号本身不能被猜到
         async with await self._conn() as conn:
-            await conn.execute("INSERT INTO biz.threads (thread_id) VALUES (%s)", (thread_id,))
+            await conn.execute("INSERT INTO biz.threads (thread_id, user_id) VALUES (%s, %s)", (thread_id, user_id))
         return thread_id
 
     async def exists(self, thread_id: str) -> bool:
@@ -109,8 +126,9 @@ class Conversations:
 
     async def _stream(self, thread_id: str, graph_input) -> AsyncIterator[dict]:
         streamed: set[str] = set()  # 已经逐字发过的消息
+        context = self.app.context(thread_id, await self.threads.owner(thread_id))
         async for ns, mode, chunk in self.app.graph.astream(
-                graph_input, self.app.config(thread_id), context=self.app.context(thread_id),
+                graph_input, self.app.config(thread_id), context=context,
                 stream_mode=["messages", "updates"], subgraphs=True):
             if mode == "messages":
                 msg, meta = chunk
@@ -203,6 +221,19 @@ class Conversations:
              "order_id": approval["order_id"], "citations": []},
             as_node="aftersales")
         await self.approvals.mark_resumed(approval["approval_id"])
+
+    async def remember(self, thread_id: str, message_id: str) -> None:
+        """从一条用户消息里抽取长期记忆。队列里只放 id，不放用户说的话。"""
+        user_id = await self.threads.owner(thread_id)
+        if user_id is None:
+            return
+        messages = (await self._state(thread_id)).values.get("messages", [])
+        i = next((i for i, m in enumerate(messages) if m.id == message_id), None)
+        if i is None:
+            return
+        previous = next((m.text for m in reversed(messages[:i]) if isinstance(m, AIMessage) and m.text), "")
+        async with self.threads.lock(f"memory:{user_id}", wait_s=30):  # 先读后写，同一用户要排队
+            await self.app.memories.learn(user_id, messages[i].text, previous)
 
     async def history(self, thread_id: str) -> dict:
         state = await self._state(thread_id)

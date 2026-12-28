@@ -10,6 +10,7 @@ from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.runnables import RunnableLambda
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.tools import tool
 
@@ -47,6 +48,28 @@ class ScriptedChatModel(GenericFakeChatModel):
 
 def scripted(*messages: AIMessage) -> ScriptedChatModel:
     return ScriptedChatModel(messages=iter(messages), seen=[])
+
+
+class FakeStructuredLLM:
+    """按顺序返回结构化结果；None 模拟模型没调用工具。invoke 用于改写问题，返回 rewritten。"""
+
+    def __init__(self, outputs, rewritten="改写后的问题"):
+        self.outputs = outputs if isinstance(outputs, list) else list(outputs)
+        self.rewritten, self.prompts, self.rewrite_prompts = rewritten, [], []
+
+    def invoke(self, prompt):
+        self.rewrite_prompts.append(prompt)
+        return AIMessage(self.rewritten)
+
+    def with_structured_output(self, schema, **_):
+        def run(prompt):
+            self.prompts.append(prompt)
+            return self.outputs.pop(0)
+
+        async def arun(prompt):
+            return run(prompt)
+
+        return RunnableLambda(run, afunc=arun)
 
 
 def call(name: str, args: dict, id: str | None = None) -> dict:
@@ -154,10 +177,20 @@ class InMemoryApprovalStore:
 
 class InMemoryThreads:
     def __init__(self):
-        self.ids, self.locked = set(), set()
+        self.ids, self.users, self.locked = {}, set(), set()
 
-    async def create(self):
-        self.ids.add(tid := f"th_{len(self.ids) + 1}")
+    async def create_user(self):
+        self.users.add(uid := f"u_{len(self.users) + 1}")
+        return uid
+
+    async def user_exists(self, user_id):
+        return user_id in self.users
+
+    async def owner(self, thread_id):
+        return self.ids.get(thread_id)
+
+    async def create(self, user_id):
+        self.ids[tid := f"th_{len(self.ids) + 1}"] = user_id
         return tid
 
     async def exists(self, thread_id):

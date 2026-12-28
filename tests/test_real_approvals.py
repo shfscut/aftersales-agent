@@ -15,7 +15,7 @@ from langgraph.types import Command
 from aftersales.biz.approvals import ApprovalStore, OrderBusy
 from aftersales.biz.db import connect
 from aftersales.biz.tickets import InMemoryTicketService
-from aftersales.checkpoint import open_checkpointer
+from aftersales.checkpoint import open_storage
 from aftersales.config import get_settings
 from aftersales.graphs.aftersales import build_aftersales_agent
 from aftersales.graphs.main import AppContext, build_main_graph
@@ -148,17 +148,17 @@ def test_interrupt_survives_in_postgres():
     cfg, calls = {"configurable": {"thread_id": tid}}, []
 
     async def run(graph_input, reply):
-        async with open_checkpointer() as saver:
+        async with open_storage() as storage:
             agent = build_aftersales_agent(scripted(reply), fake_mcp_tools(calls=calls))
-            graph = build_main_graph(agent, checkpointer=saver)
+            graph = build_main_graph(agent, checkpointer=storage.checkpointer)
             ctx = AppContext(thread_id=tid, router_llm=None, qa_llm=None, retriever=FakeRetriever(),
                              tickets=InMemoryTicketService())
             out = await graph.ainvoke(graph_input, cfg, context=ctx)
             return out, (await graph.aget_state(cfg)).interrupts
 
     async def cleanup():
-        async with open_checkpointer() as saver:
-            await saver.adelete_thread(tid)
+        async with open_storage() as storage:
+            await storage.checkpointer.adelete_thread(tid)
 
     try:
         rma = AIMessage("", tool_calls=[call("create_rma", {"order_id": "1002", "reason": "不想要了"})])

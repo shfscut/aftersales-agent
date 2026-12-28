@@ -1,4 +1,4 @@
-"""后台 worker（arq + Redis）：主管决定后恢复会话，处理 24 小时过期。
+"""后台 worker（arq + Redis）：主管决定后恢复会话，处理 24 小时过期，抽取长期记忆。
 
     uv run python -m aftersales.worker     # 或 make worker；需要 Postgres、Redis、MCP server
 
@@ -14,7 +14,7 @@ from arq.connections import ArqRedis, RedisSettings
 
 from aftersales.app import build_app
 from aftersales.biz.approvals import ApprovalStore
-from aftersales.checkpoint import open_checkpointer
+from aftersales.checkpoint import open_storage
 from aftersales.config import get_settings
 from aftersales.service import Conversations, PgThreads
 
@@ -23,12 +23,28 @@ log = logging.getLogger(__name__)
 RETRIES = 3  # L4：重试 3 次，仍失败就建工单
 RETRY_BASE_S = 5  # 5、10、20 秒
 LOCK_WAIT_S = 10
+REMEMBER_TRIES = 2
 SWEEP_AFTER = timedelta(minutes=2)  # 比一轮重试的间隔长，正常情况下不会捞到正在处理的
 
 
 async def enqueue_resume(redis: ArqRedis, approval_id: str) -> None:
     # 同一审批用同一个 job id：已经在队列里或正在跑时，不会再排一个
     await redis.enqueue_job("resume_approval", approval_id, _job_id=f"resume:{approval_id}")
+
+
+async def enqueue_remember(redis: ArqRedis, thread_id: str, message_id: str) -> None:
+    await redis.enqueue_job("remember", thread_id, message_id, _job_id=f"remember:{message_id}")
+
+
+async def remember(ctx: dict, thread_id: str, message_id: str) -> None:
+    """记忆是锦上添花：重试后仍失败就放弃，保留旧记忆，不建工单、不补偿。"""
+    try:
+        await ctx["conversations"].remember(thread_id, message_id)
+    except Exception as e:
+        if ctx["job_try"] >= REMEMBER_TRIES:
+            log.warning("记忆抽取放弃 thread=%s：%r", thread_id, e)
+            return
+        raise Retry(defer=RETRY_BASE_S * ctx["job_try"]) from e
 
 
 async def resume_approval(ctx: dict, approval_id: str) -> str:
@@ -61,13 +77,14 @@ async def sweep(ctx: dict) -> int:
 
 async def startup(ctx: dict) -> None:
     s = get_settings()
-    ctx["checkpointer_cm"] = cm = open_checkpointer()
-    ctx["conversations"] = Conversations(app=await build_app(checkpointer=await cm.__aenter__()),
+    ctx["storage_cm"] = cm = open_storage()
+    storage = await cm.__aenter__()
+    ctx["conversations"] = Conversations(app=await build_app(storage.checkpointer, storage.store),
                                          approvals=ApprovalStore(s.psycopg_dsn), threads=PgThreads(s.psycopg_dsn))
 
 
 async def shutdown(ctx: dict) -> None:
-    if cm := ctx.get("checkpointer_cm"):
+    if cm := ctx.get("storage_cm"):
         await cm.__aexit__(None, None, None)
 
 
@@ -77,7 +94,8 @@ def redis_settings() -> RedisSettings:
 
 class WorkerSettings:
     # keep_result=0：结果留着的话，同一个 job id 在保留期内不能再次入队，sweep 会失效
-    functions = [func(resume_approval, keep_result=0, max_tries=RETRIES + 1, timeout=180)]
+    functions = [func(resume_approval, keep_result=0, max_tries=RETRIES + 1, timeout=180),
+                 func(remember, keep_result=0, max_tries=REMEMBER_TRIES, timeout=120)]
     cron_jobs = [cron(sweep, second=0, run_at_startup=True)]
     on_startup = startup
     on_shutdown = shutdown

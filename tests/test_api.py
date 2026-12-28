@@ -14,15 +14,17 @@ import pytest
 from arq import Retry
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from aftersales.api import create_api
 from aftersales.biz.tickets import InMemoryTicketService
 from aftersales.graphs.aftersales import build_aftersales_agent
 from aftersales.graphs.main import AppContext, build_main_graph
+from aftersales.memory import Extraction, Memories
 from aftersales.service import Conversations, PgThreads, _status
 from aftersales.worker import resume_approval
 from tests import fakes
-from tests.fakes import FakeRetriever, InMemoryApprovalStore, InMemoryThreads, call, fake_mcp_tools, scripted
+from tests.fakes import FakeRetriever, FakeStructuredLLM, InMemoryApprovalStore, InMemoryThreads, call, fake_mcp_tools, scripted
 
 AUTH = {"Authorization": "Bearer secret"}
 
@@ -31,32 +33,41 @@ class World:
     def __init__(self, order_id, approvals, threads):
         self.order_id, self.approvals, self.threads = order_id, approvals, threads
         self.tickets = InMemoryTicketService()
+        self.store, self.extractions, self.memory_queue = InMemoryStore(), [], []
         self.saver, self.calls, self.queue, self.slow = InMemorySaver(), [], [], set()
         self.reply()
 
     def reply(self, *messages, timeout=0.05):
         """设定模型接下来依次返回什么；同时重建图，等于换了一个进程。"""
-        agent = build_aftersales_agent(scripted(*messages), fake_mcp_tools(slow=self.slow, calls=self.calls),
+        self.model = scripted(*messages)
+        agent = build_aftersales_agent(self.model, fake_mcp_tools(slow=self.slow, calls=self.calls),
                                        tool_timeout_s=timeout)
         app = SimpleNamespace(
             tickets=self.tickets,
-            graph=build_main_graph(agent, checkpointer=self.saver),
+            graph=build_main_graph(agent, checkpointer=self.saver, store=self.store),
+            memories=Memories(self.store, FakeStructuredLLM(self.extractions)),
             config=lambda tid: {"configurable": {"thread_id": tid}},
-            context=lambda tid: AppContext(thread_id=tid, router_llm=None, qa_llm=None, retriever=FakeRetriever(),
+            context=lambda tid, uid=None: AppContext(thread_id=tid, user_id=uid, router_llm=None, qa_llm=None, retriever=FakeRetriever(),
                                            tickets=self.tickets))
         self.conv = Conversations(app=app, approvals=self.approvals, threads=self.threads)
 
         async def enqueue(approval_id):
             self.queue.append(approval_id)
 
+        async def enqueue_memory(thread_id, message_id):
+            self.memory_queue.append((thread_id, message_id))
+
         self.http = httpx.AsyncClient(base_url="http://t", transport=httpx.ASGITransport(
-            create_api(self.conv, supervisor_token="secret", enqueue=enqueue)))
+            create_api(self.conv, supervisor_token="secret", enqueue=enqueue, enqueue_memory=enqueue_memory)))
 
     def rma(self):
         return AIMessage("", tool_calls=[call("create_rma", {"order_id": self.order_id, "reason": "不想要了"})])
 
-    async def thread(self):
-        return (await self.http.post("/threads")).json()["thread_id"]
+    async def user(self):
+        return {"X-User-Id": (await self.http.post("/users")).json()["user_id"]}
+
+    async def thread(self, user=None):
+        return (await self.http.post("/threads", headers=user or await self.user())).json()["thread_id"]
 
     async def send(self, tid, text=None):
         r = await self.http.post(f"/threads/{tid}/messages", json={"text": text or f"订单 {self.order_id} 退货"})
@@ -95,13 +106,13 @@ def w(request, monkeypatch):
 
     dsn = get_settings().psycopg_dsn
     threads = PgThreads(dsn)
-    created, create = [], threads.create
+    users, create_user = [], threads.create_user
 
     async def tracked():
-        created.append(await create())
-        return created[-1]
+        users.append(await create_user())
+        return users[-1]
 
-    threads.create = tracked
+    threads.create_user = tracked
     with connect() as conn:
         conn.execute("INSERT INTO biz.orders VALUES (%s, 'u_test', 'Nimbo Pro', 'delivered', current_date, current_date)", (oid,))
         store = ApprovalStore(dsn)
@@ -113,7 +124,8 @@ def w(request, monkeypatch):
         yield World(oid, store, threads)
         conn.execute("DELETE FROM biz.approvals WHERE order_id = %s", (oid,))
         conn.execute("DELETE FROM biz.orders WHERE order_id = %s", (oid,))
-        conn.execute("DELETE FROM biz.threads WHERE thread_id = ANY(%s)", (created,))
+        conn.execute("DELETE FROM biz.threads WHERE user_id = ANY(%s)", (users,))
+        conn.execute("DELETE FROM biz.users WHERE user_id = ANY(%s)", (users,))
 
 
 def test_normal_turn_streams_events_in_order(w):
@@ -281,6 +293,47 @@ def test_decision_survives_queue_outage(w):
 @pytest.mark.parametrize("outcome, status", [("handed_off", "handed_off"), ("no_answer", "handed_off"), ("answered", "active")])
 def test_status_follows_ticket(outcome, status):
     assert _status(SimpleNamespace(interrupts=(), values={"outcome": outcome})) == status
+
+
+def test_s4_memory_reaches_new_thread_and_can_be_deleted(w):
+    async def go():
+        user = await w.user()
+        w.reply(AIMessage("好的"))
+        await w.send(await w.thread(user), f"订单 {w.order_id}，我用安卓")
+        [(tid, mid)] = w.memory_queue
+        w.extractions.append(Extraction(quote="我用安卓", phone_os="android"))
+        await w.conv.remember(tid, mid)
+        assert (await w.http.get("/memory", headers=user)).json()["phone_os"] == "android"
+
+        async def system_prompt(headers):
+            w.reply(AIMessage("好的"))
+            await w.send(await w.thread(headers))
+            return w.model.seen[0][0].text
+
+        assert "手机系统：安卓" in await system_prompt(user)
+        assert "已知用户的情况" not in await system_prompt(await w.user())  # 别的用户看不到
+        assert (await w.http.delete("/memory", headers=user)).status_code == 204
+        assert "已知用户的情况" not in await system_prompt(user)
+    asyncio.run(go())
+
+
+def test_memory_is_not_written_into_conversation(w):
+    async def go():
+        user = await w.user()
+        await w.conv.app.memories.store.aput((user["X-User-Id"], "profile"), "profile", {"phone_os": "ios"})
+        w.reply(AIMessage("好的"))
+        tid = await w.thread(user)
+        await w.send(tid)
+        assert "iPhone" not in str((await w.conv._state(tid)).values)
+    asyncio.run(go())
+
+
+def test_user_id_is_required_and_must_exist(w):
+    async def go():
+        for headers in ({}, {"X-User-Id": "u_guess"}):
+            assert (await w.http.post("/threads", headers=headers)).status_code == 401
+            assert (await w.http.get("/memory", headers=headers)).status_code == 401
+    asyncio.run(go())
 
 
 def test_unknown_thread_is_404(w):

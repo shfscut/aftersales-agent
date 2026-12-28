@@ -437,7 +437,6 @@ def test_every_product_explicitly_ruled_out_is_still_an_answer():
     [X1_BLANK, X2_BLANK, ("Pro", "支持主动降噪", True, "Pro 支持无线充电。")],  # 原文是编的
     [X1_BLANK, X2_BLANK, ("Pro", "支持", True, "Pro 支持无线充电。")],  # 太短，什么都能对上
     [("X1", "没有充电盒", False, "X1 不支持无线充电。"), X2_BLANK, ("Pro", "", False, "")],  # 只排除了一款
-    [PRO_YES, X1_BLANK],  # 漏了 X2，重试后还是漏
 ])
 def test_which_product_refuses_when_nothing_is_confirmed(items):
     assert ask_which(*items)["outcome"] == "no_answer"
@@ -487,18 +486,24 @@ def test_split_is_deterministic_first_then_retries_with_default_sampling():
     assert seen == [0, None] and sorted(retriever.seen) == [X1Q, X2Q]
 
 
-CONTRADICTORY = compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"}).model_copy(update={"answerable": False})
+def test_which_product_treats_a_missing_product_as_not_found():
+    assert ask_which(PRO_YES)["messages"][-1].content == PRO_TEXT + OTHERS_UNKNOWN
 
 
-@pytest.mark.parametrize(("replies", "outcome", "left_over"), [
-    ([CONTRADICTORY, compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"})], "answered", 0),
-    ([CONTRADICTORY, CONTRADICTORY], "no_answer", 0),
-    # 有一款没有原文，说答不了是对的，不再问
-    ([compare_answer({"X1": "重量 26 克", "X2": ""}).model_copy(update={"answerable": False}), BLANK], "no_answer", 1),
+@pytest.mark.parametrize(("replies", "outcome"), [
+    ([feature_answer(X1_BLANK, X2_BLANK), feature_answer(PRO_YES)], "answered"),
+    ([feature_answer(X1_BLANK, X2_BLANK)] * 2, "no_answer"),
 ])
-def test_compare_refusal_that_contradicts_its_quotes_is_retried(replies, outcome, left_over):
+def test_blank_feature_answer_is_retried(replies, outcome):
     llm, left = FakeLLM(), list(replies)
     llm.with_structured_output = lambda schema, **_: RunnableLambda(
-        lambda _: SPLIT if schema is SubQuestions else left.pop(0))
-    out, _, _ = run(llm, [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
-    assert out["outcome"] == outcome and len(left) == left_over
+        lambda _: WHICH_SPLIT if schema is SubQuestions else left.pop(0))
+    out, _, _ = run(llm, [], [HumanMessage(WHICH)], by_query=WHICH_DOCS)
+    assert out["outcome"] == outcome and not left
+
+
+def test_which_product_shows_the_sentence_that_names_the_feature():
+    pro = ("Pro", "支持 Qi 标准的产品\n充电盒可以放在 Qi 无线充电板上充电：", True, "Nimbo Pro 支持无线充电。")
+    source = doc(3, "支持 Qi 标准的产品。充电盒可以放在 Qi 无线充电板上充电：", 0.9, doc_id="nimbo-pro")
+    text = ask_which(pro, by_query={F1: [X1_CABLE], F2: [X2_SILENT], FP: [source]})["messages"][-1].content
+    assert text.startswith("Nimbo Pro 支持，说明书写的是「充电盒可以放在 Qi 无线充电板上充电」。")

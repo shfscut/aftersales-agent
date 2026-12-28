@@ -128,8 +128,10 @@ class ProductFeature(BaseModel):
     sentence: str = Field(default="", description="一句话说明这一款有没有这个功能；quote 留空时也留空")
 
 
+# 顾客只会看到核对过的 quote，sentence 只用来检查有没有答非所问（_manual_says）。
+# 这句不能写进下面的 docstring：它会发给模型，模型就不认真填了。
 class FeatureAnswer(BaseModel):
-    """「哪款有某功能」用：顾客只会看到核对过的原文；sentence 只用来检查有没有答非所问。"""
+    """每款产品各看各的资料，说明有没有用户问的功能。"""
 
     products: list[ProductFeature] = Field(default_factory=list, description="每款产品一条")
 
@@ -314,7 +316,7 @@ def on_topic(question: str, sentence: str) -> bool:
 
 def _readable(quote: str) -> str:
     """表格行「| 多点连接 | 不支持 |」→「多点连接：不支持」。"""
-    return re.sub(r"\s*[|｜]\s*", "：", quote.strip(" |｜，、"))
+    return re.sub(r"\s*[|｜]\s*", "：", quote.strip(" |｜，、：:"))
 
 
 def _manual_says(item: ProductFeature, product: str, state: QAState) -> tuple[str, Document] | None:
@@ -324,11 +326,12 @@ def _manual_says(item: ProductFeature, product: str, state: QAState) -> tuple[st
     shown = [(part, d) for part, d in zip(parts, sources, strict=True) if d and len(_plain(part)) >= 4]  # 「不支持」这种太短，到处都能对上
     if not shown or None in sources or not on_topic(state["query"], item.sentence):
         return None
-    shown = ([s for s in shown if on_topic(state["query"], s[0])] or shown)[:2]
-    quote = "；".join(_readable(part) for part, _ in shown)
     asked = _asked_words(state["query"])
+    exact = [s for s in shown if asked and all(w in _plain(s[0]) for w in asked)]
+    shown = exact[:1] or ([s for s in shown if on_topic(state["query"], s[0])] or shown)[:2]
+    quote = "；".join(_readable(part) for part, _ in shown)
     # 原文里完整写了问的功能、又没有否定词，才说「支持」：问「主动降噪」，「通话降噪」不算
-    certain = item.supported and asked and all(w in _plain(quote) for w in asked) and not _NEGATION_RE.search(quote)
+    certain = item.supported and exact and not _NEGATION_RE.search(quote)
     return (SUPPORTED_TEXT if certain else MANUAL_SAYS_TEXT).format(product=PRODUCTS[product], quote=quote), shown[0][1]
 
 
@@ -336,9 +339,9 @@ def _which_has(ans: FeatureAnswer, state: QAState) -> dict:
     """每款一句原文，其余说没查到。没有一款说有、又没有全部排除，就拒答。"""
     yes, no, unknown = [], [], []
     for product in sorted(state["products"], key=list(PRODUCTS).index):
-        item = next(i for i in ans.products if products_in(i.product) == {product})
-        said = _manual_says(item, product, state)
-        if said is None:
+        item = next((i for i in ans.products if products_in(i.product) == {product}), None)
+        said = _manual_says(item, product, state) if item else None
+        if not item or not said:
             unknown.append(PRODUCTS[product])
         else:
             (yes if item.supported else no).append(said)
@@ -368,15 +371,12 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     prompt = [SystemMessage(system), HumanMessage(question)]
 
     if which_has:
-        features = _ask(llm, FeatureAnswer, prompt, lambda a: all(
-            any(products_in(i.product) == {p} for i in a.products) for p in state["products"]))  # 漏了一款不算完整
+        features = _ask(llm, FeatureAnswer, prompt, lambda a: any(i.quote.strip() for i in a.products))
         return _which_has(features, state) if features else {"outcome": "no_answer"}
 
     def complete(a: Answer | CompareAnswer) -> bool:
         if isinstance(a, CompareAnswer) and not a.quotes:
             return False  # 一条原文都没摘就下结论
-        if isinstance(a, CompareAnswer) and not a.answerable and all(_quoted_docs(p, a.quotes, docs) for p in state["products"]):
-            return False  # 每款都摘到了原文，却说答不了，自相矛盾
         return not a.answerable or bool(a.answer.strip())  # 说能回答却没写回答，也算不完整
 
     ans = _ask(llm, CompareAnswer if comparing else Answer, prompt, complete)

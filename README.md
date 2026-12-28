@@ -49,7 +49,7 @@ uv sync
 make ingest                # 导入说明书
 make seed-biz              # 业务库（biz schema）和会话表
 make mcp                   # 另开终端：业务工具 MCP server（:8765）
-make api                   # 另开终端：HTTP API（:8000/docs）
+make api                   # 另开终端：页面（:8000）和接口文档（:8000/docs）
 make worker                # 另开终端：审批后恢复会话、处理过期、抽取记忆
 make chat                  # 或者不用 API，直接在命令行对话
 make test                  # 单元测试（假模型，不花钱）

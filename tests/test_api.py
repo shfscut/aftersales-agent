@@ -35,6 +35,7 @@ class World:
         self.tickets = InMemoryTicketService()
         self.store, self.extractions, self.memory_queue = InMemoryStore(), [], []
         self.saver, self.calls, self.queue, self.slow = InMemorySaver(), [], [], set()
+        self.docs = []
         self.headers, self.limited = {}, set()  # 会话 → 建它的用户的请求头；被限流的对象
         self.reply()
 
@@ -48,7 +49,7 @@ class World:
             graph=build_main_graph(agent, checkpointer=self.saver, store=self.store),
             memories=Memories(self.store, FakeStructuredLLM(self.extractions)),
             config=lambda tid: {"configurable": {"thread_id": tid}},
-            context=lambda tid, uid=None: AppContext(thread_id=tid, user_id=uid, router_llm=None, qa_llm=None, retriever=FakeRetriever(),
+            context=lambda tid, uid=None: AppContext(thread_id=tid, user_id=uid, router_llm=None, qa_llm=None, retriever=FakeRetriever(docs=self.docs),
                                            tickets=self.tickets))
         self.conv = Conversations(app=app, approvals=self.approvals, threads=self.threads)
 
@@ -402,4 +403,23 @@ def test_rate_limit_is_per_user(w):
         assert (await w.send(other))[0].status_code == 200
         w.limited.add("ip:127.0.0.1")
         assert (await w.http.post("/users")).status_code == 429
+    asyncio.run(go())
+
+
+def test_page_only_allows_its_own_script(w):
+    async def go():
+        r = await w.http.get("/")
+        csp = r.headers["content-security-policy"]
+        assert r.status_code == 200 and "script-src 'sha256-" in csp and "default-src 'none'" in csp
+        assert "innerHTML" not in r.text and "onclick=\"" not in r.text  # 内容一律按纯文本写入
+    asyncio.run(go())
+
+
+def test_repeated_citations_are_sent_once(w):
+    async def go():
+        search = call("search_manual", {"query": "Nimbo Air X1 一侧没有声音"})
+        w.docs = [fakes.manual_doc()]
+        w.reply(AIMessage("", tool_calls=[search]), AIMessage("", tool_calls=[{**search, "id": "again"}]), AIMessage("好的"))
+        _, events = await w.send(await w.thread())
+        assert [d["chunk_id"] for e, d in events if e == "citation"] == ["c_reset"]
     asyncio.run(go())

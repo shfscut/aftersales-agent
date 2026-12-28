@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nimbo 售后助手</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --line: #e4e7ec; --text: #1d2939; --muted: #667085;
+    --brand: #2563eb; --brand-soft: #eff4ff; --warn: #b54708; --warn-soft: #fffaeb;
+    --ok: #067647; --ok-soft: #ecfdf3; --bad: #b42318; --bad-soft: #fef3f2;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; color: var(--text); background: var(--bg); height: 100dvh; display: flex; flex-direction: column; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+  :focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+  .btn { padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font-size: 13px; }
+  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+  .btn.bad { color: var(--bad); }
+
+  header { display: flex; align-items: center; gap: 12px; padding: 0 20px; height: 52px; flex-shrink: 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .logo { font-weight: 600; white-space: nowrap; }
+  .logo small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .tabs { display: flex; gap: 4px; margin-left: 12px; }
+  .tab { padding: 6px 14px; border: 0; border-radius: 6px; background: none; color: var(--muted); white-space: nowrap; }
+  .tab[aria-selected=true] { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+  .count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 12px; text-align: center; }
+  #memoryBtn { margin-left: auto; white-space: nowrap; }
+  main { flex: 1; display: flex; min-height: 0; }
+  .view { flex: 1; display: flex; min-width: 0; min-height: 0; }
+
+  aside { width: 260px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .new-btn { margin: 12px; padding: 9px; border: 1px dashed var(--brand); border-radius: 8px; background: var(--brand-soft); color: var(--brand); }
+  #threadList { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
+  .thread { display: flex; align-items: center; border-radius: 8px; margin-bottom: 2px; }
+  .thread:hover { background: var(--bg); }
+  .thread.active { background: var(--brand-soft); }
+  .thread .open { flex: 1; min-width: 0; padding: 9px 4px 9px 10px; border: 0; background: none; text-align: left; }
+  .thread .title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thread .sub { font-size: 12px; color: var(--muted); }
+  .thread .del { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 8px; }
+  .thread .del.sure { color: var(--bad); font-weight: 600; }
+  .badge { padding: 0 6px; border-radius: 4px; font-size: 11px; margin-left: 4px; }
+  .badge.waiting_approval { background: var(--warn-soft); color: var(--warn); }
+  .badge.handed_off { background: var(--bad-soft); color: var(--bad); }
+
+  .chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #scroll { flex: 1; overflow-y: auto; padding: 20px 24px; }
+  .messages { display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
+  .msg { max-width: min(72%, 720px); align-self: flex-start; }
+  .msg.user { align-self: flex-end; }
+  .bubble { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.user .bubble { background: var(--brand); border-color: var(--brand); color: #fff; border-radius: 12px 12px 4px 12px; }
+  .bubble.wait { color: var(--muted); }
+  .notice { align-self: center; max-width: 90%; padding: 6px 12px; border-radius: 8px; font-size: 13px; background: var(--warn-soft); color: var(--warn); }
+  .notice.ok { background: var(--ok-soft); color: var(--ok); }
+  .notice.bad { background: var(--bad-soft); color: var(--bad); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chips:not(:empty) { margin: 6px 0; }
+  .tool { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #eaecf0; color: #344054; }
+  .tool.error { background: var(--bad-soft); color: var(--bad); }
+  .cite { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--brand-soft); color: var(--brand); }
+  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 4px 10px; flex-wrap: wrap; }
+  .empty { margin: auto; text-align: center; color: var(--muted); }
+  .empty b { font-size: 16px; color: var(--text); }
+  .empty .chips { margin-top: 14px; justify-content: center; }
+
+  .composer { padding: 14px 24px 18px; border-top: 1px solid var(--line); background: var(--panel); }
+  .banner { padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 13px; }
+  .composer form { display: flex; gap: 8px; }
+  #input { flex: 1; min-width: 0; resize: none; height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  #input:disabled { background: var(--bg); }
+  #send { padding: 0 20px; }
+
+  .sup { flex: 1; min-width: 0; padding: 24px 32px; overflow-y: auto; }
+  .sup h2, dialog h2 { margin: 0 0 4px; font-size: 18px; }
+  .desc { color: var(--muted); margin: 0 0 16px; font-size: 13px; }
+  .field { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); min-width: 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+  .card p { margin: 4px 0; overflow-wrap: anywhere; }
+  .card .row { margin-top: 10px; }
+  .card .field { flex: 1; }
+  .st { padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #eaecf0; }
+  .st.pending { background: var(--warn-soft); color: var(--warn); }
+  .st.approved { background: var(--ok-soft); color: var(--ok); }
+  .st.rejected { background: var(--bad-soft); color: var(--bad); }
+
+  dialog { border: 0; border-radius: 12px; padding: 20px 24px; width: min(420px, 92vw); color: var(--text); }
+  dialog::backdrop { background: rgb(16 24 40 / .4); }
+  dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0 0 16px; }
+  dialog dt { color: var(--muted); } dialog dd { margin: 0; }
+
+  @media (max-width: 700px) {
+    header { padding: 0 10px; gap: 6px; } .logo { display: none; } .tabs { margin-left: 0; } .tab { padding: 6px 10px; }
+    #customer { flex-direction: column; }
+    aside { width: 100%; max-height: 30dvh; border-right: 0; border-bottom: 1px solid var(--line); }
+    .new-btn { margin: 8px; padding: 6px; }
+    #scroll { padding: 14px; } .msg { max-width: 90%; } .composer { padding: 10px 14px; } .sup { padding: 16px 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Nimbo 售后助手<small>虚构品牌 · 演示项目</small></div>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" data-view="customer" aria-selected="true">客户</button>
+    <button class="tab" role="tab" data-view="supervisor" aria-selected="false">主管审批<span class="count" id="pendingCount" hidden></span></button>
+  </div>
+  <button class="btn" id="memoryBtn">我的记忆</button>
+</header>
+<main>
+  <section class="view" id="customer">
+    <aside>
+      <button class="new-btn" id="newThread">＋ 新对话</button>
+      <div id="threadList"></div>
+    </aside>
+    <div class="chat">
+      <div id="scroll" aria-live="polite"></div>
+      <div class="composer">
+        <div class="banner" id="banner" hidden>退货申请正在等主管审批，暂时不能在这个会话里继续提问。其他问题请点「新对话」。</div>
+        <form id="form">
+          <textarea id="input" maxlength="2000" aria-label="输入问题" placeholder="输入问题，回车发送"></textarea>
+          <button class="btn primary" id="send">发送</button>
+        </form>
+      </div>
+    </div>
+  </section>
+  <section class="view" id="supervisor" hidden>
+    <div class="sup">
+      <h2>退货审批</h2>
+      <form id="login" class="card">
+        <p>请输入主管令牌（<code>.env</code> 里的 <code>SUPERVISOR_TOKEN</code>）。只保存在这个标签页，关闭后清除。</p>
+        <div class="row"><input class="field" id="token" type="password" autocomplete="off" aria-label="主管令牌"><button class="btn primary">进入</button></div>
+        <p id="loginError" class="st rejected" hidden></p>
+      </form>
+      <div id="panel" hidden>
+        <p class="desc">批准或拒绝后，后台会恢复对应的会话。超过 24 小时没有处理，会自动转人工。</p>
+        <div class="row" style="margin-bottom:12px"><label><input type="checkbox" id="showAll"> 显示已处理的</label><button class="btn" id="logout">退出</button></div>
+        <div id="approvals"></div>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog id="memory">
+  <h2>我的记忆</h2>
+  <p class="desc">客服从你说过的话里记下的情况，新对话会直接用上。</p>
+  <dl id="memoryBody"></dl>
+  <div class="row"><button class="btn bad" id="forget">全部删除</button><button class="btn" id="closeMemory">关闭</button></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+// 所有文字都经过 textContent 写入，不拼 HTML：模型和用户的内容不会变成代码
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function button(cls, text, onclick) { const b = el("button", cls, text); b.type = "button"; b.onclick = onclick; return b; }
+function setText(node, text) {  // 只认 **加粗**，其余原样显示
+  node.replaceChildren(...text.split(/\*\*(.+?)\*\*/g).map((t, i) => i % 2 ? el("b", "", t) : t));
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const STATUS = { waiting_approval: "审批中", handed_off: "已转人工" };
+const TOOLS = { query_order: "查订单", check_warranty: "查保修", search_manual: "查说明书", create_ticket: "建工单", create_rma: "建退货单" };
+const ROUTES = { product_qa: "产品问答", aftersales: "售后诊断", out_of_scope: "无关问题" };
+
+// ---------- 请求 ----------
+class ApiError extends Error { constructor(status, message) { super(message); this.status = status; } }
+let userPromise = null;
+function userId() {  // 第一次打开时向服务端要一个用户号，之后存在浏览器
+  const saved = localStorage.getItem("user_id");
+  if (saved) return Promise.resolve(saved);
+  userPromise ??= request("/users", { method: "POST" }).then(r => r.json())
+    .then(d => { localStorage.setItem("user_id", d.user_id); return d.user_id; }).finally(() => { userPromise = null; });
+  return userPromise;
+}
+async function request(url, options) {
+  let r;
+  try { r = await fetch(url, options); } catch { throw new ApiError(0, "连不上服务器，请检查网络后再试"); }
+  if (r.ok) return r;
+  const detail = (await r.json().catch(() => ({}))).detail;
+  throw new ApiError(r.status, typeof detail === "string" ? detail : detail?.message ?? `请求失败（${r.status}）`);
+}
+async function api(method, url, body) {
+  const id = await userId();
+  try {
+    return await request(url, { method, headers: { "X-User-Id": id, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  } catch (e) {
+    if (e.status === 401 && localStorage.getItem("user_id") === id) {  // 数据库重建过，旧用户号失效
+      localStorage.removeItem("user_id");
+      location.reload();
+    }
+    throw e;
+  }
+}
+async function* events(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let buffer = ""; ;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer = (buffer + value).replace(/\r\n/g, "\n");
+    const blocks = buffer.split("\n\n");
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      const name = block.match(/^event: (.*)$/m)?.[1], data = block.match(/^data: (.*)$/m)?.[1];
+      if (name && data) yield [name, JSON.parse(data)];
+    }
+  }
+}
+
+// ---------- 会话 ----------
+// 每个会话有自己的消息容器；切走以后，后台的回答继续写进它自己的容器
+const views = new Map();
+let current = null, threads = [];
+
+function newView(id = null) {
+  const box = el("div", "messages");
+  const v = { id, box, status: "active", busy: false, seen: 0 };
+  if (!id) {
+    const empty = el("div", "empty");
+    const chips = el("div", "chips");
+    for (const q of ["X2 能游泳戴吗？", "订单 1001 左耳没声音", "订单 1002 我想退货"]) chips.append(button("btn", q, () => send(q)));
+    empty.append(el("b", "", "有什么可以帮你？"), el("div", "", "新对话不带以前的消息，只会用到「我的记忆」"), chips);
+    box.append(empty);
+  }
+  return v;
+}
+function show(v) {
+  current = v;
+  $("scroll").replaceChildren(v.box);
+  bottom(v, true);
+  refresh();
+}
+function refresh() {
+  const waiting = current.status === "waiting_approval";
+  $("banner").hidden = !waiting;
+  $("input").disabled = waiting;
+  $("send").disabled = waiting || current.busy;
+  $("threadList").replaceChildren(...threads.map(threadRow));
+}
+function bottom(v, force) {
+  const s = $("scroll");
+  if (v === current && (force || s.scrollHeight - s.scrollTop - s.clientHeight < 160)) s.scrollTop = s.scrollHeight;
+}
+function threadRow(t) {
+  const row = el("div", "thread" + (t.thread_id === current.id ? " active" : ""));
+  const status = views.get(t.thread_id)?.status ?? t.status;
+  const open = button("open", "", () => openThread(t.thread_id));
+  const sub = el("span", "sub", new Date(t.updated_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }));
+  if (STATUS[status]) sub.append(el("span", "badge " + status, STATUS[status]));
+  open.append(el("span", "title", t.title), sub);
+  const del = button("del", "删除", async () => {
+    if (!del.classList.contains("sure")) { del.classList.add("sure"); del.textContent = "确认删除"; return; }
+    del.disabled = true;
+    try {
+      await api("DELETE", `/threads/${t.thread_id}`);
+      views.delete(t.thread_id);
+      threads = threads.filter(x => x !== t);
+      current.id === t.thread_id ? show(newView()) : refresh();
+    } catch (e) { await openThread(t.thread_id); notice(current, e.message, "bad"); }
+  });
+  row.append(open, del);
+  return row;
+}
+async function loadThreads() {
+  try { threads = await (await api("GET", "/threads")).json(); refresh(); } catch (e) { notice(current, e.message, "bad"); }
+}
+async function openThread(id) {
+  if (views.has(id)) return show(views.get(id));
+  const v = newView(id);
+  views.set(id, v);
+  show(v);
+  try {
+    const h = await (await api("GET", `/threads/${id}/messages`)).json();
+    h.messages.forEach(m => bubble(v, m.role, m.text));
+    v.seen = h.messages.length;
+    v.status = h.status;
+    if (current === v) show(v);
+    if (h.status === "waiting_approval") watch(v);
+  } catch (e) { views.delete(id); notice(v, e.message, "bad"); }
+}
+function bubble(v, role, text) {
+  const m = el("div", "msg " + role), b = el("div", "bubble");
+  setText(b, text);
+  m.append(b);
+  v.box.append(m);
+  return m;
+}
+function notice(v, text, cls = "") { v.box.append(el("div", "notice " + cls, text)); bottom(v, true); }
+
+// 等审批时轮询：结果由后台 worker 写进会话，页面自己去取
+async function watch(v) {
+  if (v.watching) return;
+  v.watching = true;
+  while (views.get(v.id) === v && v.status === "waiting_approval") {
+    await sleep(3000);
+    let h;
+    try { h = await (await api("GET", `/threads/${v.id}/messages`)).json(); } catch { continue; }
+    if (h.status === "waiting_approval") { v.seen = h.messages.length; continue; }
+    v.status = h.status;
+    notice(v, "审批已处理，会话恢复", h.status === "active" ? "ok" : "bad");
+    h.messages.slice(v.seen).forEach(m => bubble(v, m.role, m.text));
+    bottom(v, true);
+    loadThreads();
+  }
+  v.watching = false;
+}
+
+async function send(text) {
+  const v = current;
+  if (!text || v.busy || v.status === "waiting_approval") return;
+  v.busy = true;
+  refresh();
+  v.box.querySelector(".empty")?.remove();
+  const mine = bubble(v, "user", text);
+  const reply = el("div", "msg assistant"), tools = el("div", "chips"), body = el("div", "bubble wait"), cites = el("div", "chips"), meta = el("div", "meta");
+  reply.append(tools, body, cites, meta);
+  v.box.append(reply);
+  bottom(v, true);
+  const start = Date.now();
+  let answer = "", finished = false;
+  const tick = () => { if (!answer) body.textContent = `正在处理… ${Math.round((Date.now() - start) / 1000)} 秒`; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  try {
+    if (!v.id) {
+      v.id = (await (await api("POST", "/threads")).json()).thread_id;
+      views.set(v.id, v);
+    }
+    const chips = {};
+    for await (const [name, d] of events(await api("POST", `/threads/${v.id}/messages`, { text }))) {
+      if (name === "token") { answer += d.text; body.classList.remove("wait"); setText(body, answer); }
+      else if (name === "tool_start") tools.append(chips[d.id] = el("span", "tool", `${TOOLS[d.name] ?? d.name}…`));
+      else if (name === "tool_end" && chips[d.id]) {
+        const ok = d.status !== "error";
+        chips[d.id].textContent = `${TOOLS[d.name] ?? d.name} ${ok ? "✓" : "失败"}`;
+        chips[d.id].classList.toggle("error", !ok);
+      }
+      else if (name === "citation") cites.append(el("span", "cite", `《${d.title}》${d.section}（第 ${d.page} 页）`));
+      else if (name === "meta") showMeta(meta, d);
+      else if (name === "interrupt") { v.status = "waiting_approval"; notice(v, `退货申请已提交，等主管审批（${d.approval_id}）`); }
+      else if (name === "error") { finished = true; notice(v, d.message, "bad"); }
+      else if (name === "done") {
+        finished = true;
+        v.status = d.status;
+        if (d.status === "handed_off" && d.ticket_id) notice(v, `已转人工，工单号 ${d.ticket_id}`, "bad");
+      }
+      bottom(v);
+    }
+    if (!finished) notice(v, "连接中断了。刷新页面可以看到已经保存的内容。", "bad");
+  } catch (e) {
+    if (e instanceof ApiError && e.status) {  // 服务端没有收下这条消息：撤回，把文字还给用户
+      mine.remove();
+      if (current === v && !$("input").value) $("input").value = text;
+      if (e.status === 409) await syncStatus(v);
+    }
+    notice(v, e instanceof ApiError ? e.message : "连接中断了。刷新页面可以看到已经保存的内容。", "bad");
+  } finally {
+    clearInterval(timer);
+    if (!answer) body.remove();
+    v.busy = false;
+    refresh();
+    loadThreads();
+    if (v.status === "waiting_approval") { await syncStatus(v); watch(v); }  // 先记下已有几条消息，恢复后只补新的
+  }
+}
+async function syncStatus(v) {
+  try { const h = await (await api("GET", `/threads/${v.id}/messages`)).json(); if (h.status === "waiting_approval") { v.status = h.status; v.seen = h.messages.length; } } catch { /* 保持原状 */ }
+}
+function showMeta(node, d) {
+  const parts = [ROUTES[d.route] ?? d.route, ...d.models.map(m => m.name), `${d.tokens} tokens`];
+  if (d.cost !== null) parts.push(`约 ${d.currency}${d.cost.toFixed(4)}`);
+  parts.push(`${(d.ms / 1000).toFixed(1)} 秒`);
+  if (d.degraded) parts.push("已降级到便宜模型");
+  node.replaceChildren(...parts.map(p => el("span", "", p)));
+}
+
+$("newThread").onclick = () => { show(newView()); $("input").focus(); };
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text || $("send").disabled) return;
+  $("input").value = "";
+  send(text);
+};
+$("input").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }  // 输入法选字时的回车不发送
+};
+
+// ---------- 记忆 ----------
+async function loadMemory() {
+  const m = await (await api("GET", "/memory")).json();
+  const rows = [["手机系统", { android: "安卓", ios: "iPhone" }[m.phone_os]], ["拥有的产品", m.products.join("、")], ["使用场景", m.scenes.join("、")]].filter(r => r[1]);
+  $("memoryBody").replaceChildren(...(rows.length ? rows.flatMap(([k, t]) => [el("dt", "", k), el("dd", "", t)]) : [el("dd", "", "还没有记下什么")]));
+  $("forget").disabled = !rows.length;
+}
+const memoryError = e => $("memoryBody").replaceChildren(el("dd", "", e.message));
+$("memoryBtn").onclick = () => { $("memoryBody").replaceChildren(); $("memory").showModal(); loadMemory().catch(memoryError); };
+$("closeMemory").onclick = () => $("memory").close();
+$("forget").onclick = () => { $("forget").disabled = true; api("DELETE", "/memory").then(loadMemory).catch(memoryError); };
+
+// ---------- 主管 ----------
+const APPROVAL = { pending: "待审批", approved: "已批准", rejected: "已拒绝", expired: "已过期" };
+let shown = "";
+const notes = {};  // 正在填的说明，列表重画后还在
+const supervisor = (method, url, body) => request(url, {
+  method, headers: { Authorization: `Bearer ${sessionStorage.getItem("supervisor_token")}`, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+
+async function loadApprovals(force) {
+  const token = sessionStorage.getItem("supervisor_token");
+  $("login").hidden = !!token;
+  $("panel").hidden = !token;
+  if (!token) { $("pendingCount").hidden = true; return; }
+  try {
+    const list = await (await supervisor("GET", "/approvals")).json();
+    const pending = list.filter(a => a.status === "pending");
+    $("pendingCount").textContent = pending.length;
+    $("pendingCount").hidden = !pending.length;
+    const rows = $("showAll").checked ? list.reverse() : pending;
+    const key = JSON.stringify(rows);
+    if (!force && key === shown) return;  // 没变化就不重画，免得清掉正在填的说明
+    shown = key;
+    $("approvals").replaceChildren(...(rows.length ? rows.map(approvalCard) : [el("p", "desc", "没有待审批的申请")]));
+  } catch (e) {
+    if (e.status === 401) {
+      sessionStorage.removeItem("supervisor_token");
+      $("loginError").textContent = "令牌不对，或服务端没有配置 SUPERVISOR_TOKEN";
+      $("loginError").hidden = false;
+      return loadApprovals();
+    }
+    shown = "";
+    $("approvals").replaceChildren(el("p", "desc", e.message));
+  }
+}
+function approvalCard(a) {
+  const card = el("div", "card"), head = el("p");
+  head.append(el("b", "", `订单 ${a.order_id} `), el("span", "st " + a.status, APPROVAL[a.status]));
+  card.append(head, el("p", "", a.description),
+    el("p", "desc", `${a.approval_id} · 提交于 ${new Date(a.created_at).toLocaleString("zh-CN")}${a.note ? ` · 说明：${a.note}` : ""}`));
+  if (a.status !== "pending") return card;
+  const row = el("div", "row"), note = el("input", "field"), error = el("p", "st rejected");
+  note.placeholder = "说明（拒绝时会转达给用户）"; note.maxLength = 500; note.setAttribute("aria-label", "说明"); error.hidden = true;
+  note.value = notes[a.approval_id] ?? "";
+  note.oninput = () => { notes[a.approval_id] = note.value; };
+  const decide = decision => async () => {
+    row.querySelectorAll("button").forEach(b => b.disabled = true);
+    try { await supervisor("POST", `/approvals/${a.approval_id}/decision`, { decision, note: note.value.trim() }); await loadApprovals(true); }
+    catch (e) { error.textContent = e.message; error.hidden = false; row.querySelectorAll("button").forEach(b => b.disabled = false); }
+  };
+  row.append(note, button("btn ok", "批准", decide("approve")), button("btn bad", "拒绝", decide("reject")));
+  card.append(row, error);
+  return card;
+}
+$("login").onsubmit = e => {
+  e.preventDefault();
+  const token = $("token").value.trim();
+  if (!token) return;
+  $("token").value = ""; $("loginError").hidden = true;
+  if (!/^[\x21-\x7e]+$/.test(token)) { $("loginError").textContent = "令牌只能包含英文、数字和符号"; $("loginError").hidden = false; return; }
+  sessionStorage.setItem("supervisor_token", token);
+  loadApprovals(true);
+};
+$("logout").onclick = () => { sessionStorage.removeItem("supervisor_token"); loadApprovals(); };
+$("showAll").onchange = () => loadApprovals(true);
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => {
+    x.setAttribute("aria-selected", x === t);
+    $(x.dataset.view).hidden = x !== t;
+  });
+  if (t.dataset.view === "supervisor") loadApprovals();
+});
+setInterval(() => { if (!document.hidden) loadApprovals(); }, 5000);
+
+show(newView());
+loadThreads();
+loadApprovals();
+</script>
+</body>
+</html>

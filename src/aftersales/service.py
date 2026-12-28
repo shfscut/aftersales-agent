@@ -137,7 +137,8 @@ class Conversations:
             break
         values = state.values
         if not state.interrupts:
-            for c in values.get("citations") or []:
+            # 一轮里搜了几次说明书，同一段可能出现几次
+            for c in {c["chunk_id"]: c for c in values.get("citations") or []}.values():
                 yield {"event": "citation", "data": c}
         await self._changed(thread_id, _status(state))
         yield {"event": "meta", "data": meter.result(values.get("route"))}

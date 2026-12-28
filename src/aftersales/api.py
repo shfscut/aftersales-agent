@@ -1,23 +1,28 @@
 """HTTP API（FastAPI）。
 
-    uv run python -m aftersales.api     # 或 make api，默认 http://127.0.0.1:8000/docs
+    uv run python -m aftersales.api     # 或 make api，页面在 http://127.0.0.1:8000，接口文档在 /docs
 
 发消息返回 SSE：token、tool_start、tool_end、citation、interrupt、meta、error、done。
 用户号由 POST /users 生成，之后放在请求头 X-User-Id（D47）。别人的会话一律当作不存在（404）。
 审批接口要带主管令牌：Authorization: Bearer <SUPERVISOR_TOKEN>（D32）。
 """
 
+import base64
+import hashlib
 import json
 import logging
+import re
 import secrets
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Literal
 
 import uvicorn
 from arq import create_pool
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
@@ -34,6 +39,19 @@ from aftersales.worker import enqueue_remember, enqueue_resume, redis_settings
 log = logging.getLogger(__name__)
 
 TITLE_CHARS = 30
+PAGE = (Path(__file__).parent / "static/index.html").read_text(encoding="utf-8")
+
+
+def _page_headers(page: str) -> dict:
+    """只允许页面自带的那段脚本运行（按内容哈希），只允许请求本站。"""
+    [script] = re.findall(r"<script>(.*?)</script>", page, re.S)
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    return {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; "
+                                       "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"}
+
+
+PAGE_HEADERS = _page_headers(PAGE)
 
 
 class MessageIn(BaseModel):
@@ -100,6 +118,10 @@ def create_api(conversations: Conversations | None = None, *, supervisor_token: 
     def check_not_waiting(approval: dict | None, message: str) -> None:
         if approval:
             raise HTTPException(409, {"message": message, "approval_id": approval["approval_id"]})
+
+    @api.get("/", include_in_schema=False)
+    async def page() -> HTMLResponse:
+        return HTMLResponse(PAGE, headers=PAGE_HEADERS)
 
     @api.post("/users", status_code=201)
     async def create_user(conv: Conv, request: Request) -> dict:

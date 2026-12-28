@@ -321,3 +321,28 @@ def test_compare_always_cites_every_product(cited):
     answer = compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"}).model_copy(update={"cited": cited})
     out, _, _ = run(FakeLLM(answer, split=SPLIT), [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
     assert sorted(c["chunk_id"] for c in out["citations"]) == ["c1", "c2"]
+
+
+BLANK = CompareAnswer(answerable=False)
+
+
+@pytest.mark.parametrize(("replies", "outcome"), [
+    ([BLANK, compare_answer({"X1": "重量 26 克", "X2": "重量 29 克"})], "answered"),
+    ([BLANK, BLANK], "no_answer"),
+])
+def test_blank_compare_answer_is_retried(replies, outcome):
+    """资料明明有，模型偶尔一条原文都不摘就说答不了。"""
+    llm, left = FakeLLM(), list(replies)
+    llm.with_structured_output = lambda schema, **_: RunnableLambda(
+        lambda _: SPLIT if schema is SubQuestions else left.pop(0))
+    out, _, _ = run(llm, [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
+    assert out["outcome"] == outcome and not left
+
+
+def test_empty_split_is_asked_again():
+    llm = comparing()
+    outputs = [SubQuestions(questions=[]), SPLIT]
+    llm.with_structured_output = lambda schema, **_: RunnableLambda(
+        lambda _: outputs.pop(0) if schema is SubQuestions else llm.answer)
+    _, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
+    assert sorted(retriever.seen) == [X1Q, X2Q]

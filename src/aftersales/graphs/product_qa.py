@@ -170,7 +170,8 @@ def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
     if not products:
         return {"queries": [query], "products": []}
     llm = runtime.context.llm.with_structured_output(SubQuestions, method="function_calling")
-    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，或漏拆一款
+    not_comparing = False
+    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具、漏拆一款，或该拆却留空
         try:
             out: SubQuestions | None = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
         except ValidationError:
@@ -182,9 +183,9 @@ def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
             continue
         if _covers(out.questions, products):
             return {"queries": out.questions, "products": sorted(products)}
-        if _not_comparing(out.questions, products):
-            return {"queries": [query], "products": []}
-    return {"queries": [query], "products": sorted(products)}  # 没拆成，仍按比较题从严回答
+        not_comparing = _not_comparing(out.questions, products)
+    # 模型最后认为不是比较题，就按普通问题处理；否则是没拆成，仍按比较题从严回答
+    return {"queries": [query], "products": [] if not_comparing else sorted(products)}
 
 
 def retrieve(state: QAState, runtime: Runtime[QAContext]) -> dict:
@@ -247,6 +248,8 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
             ans = None
         if ans is not None and ans.answerable and not ans.answer.strip():
             ans = None  # 说能回答却没写回答，和没拿到结果一样处理
+        if isinstance(ans, CompareAnswer) and not ans.quotes:
+            ans = None  # 一条原文都没摘就下结论，也算没拿到结果
         if ans is not None:
             break
     if ans is None or not ans.answerable:  # 仍然拿不到就按拒答处理，不把半成品给用户

@@ -15,3 +15,4 @@
 | [0007](./0007-separate-mcp-server.md) | 业务工具放在独立的 MCP 服务，审批留在图里 |
 | [0008](./0008-postgres-thread-lock.md) | 用 Postgres 会话级锁保证同一会话串行 |
 | [0009](./0009-split-comparison-questions.md) | 比较题按产品拆开检索，每一款都有依据才回答 |
+| [0010](./0010-which-product-has-feature.md) | 「哪款有某个功能」只给顾客看说明书原文 |

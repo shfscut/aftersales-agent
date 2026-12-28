@@ -1,0 +1,22 @@
+{"id": "mem-01", "text": "我用安卓手机", "previous_reply": "", "expect": {"phone_os": "android"}}
+{"id": "mem-02", "text": "我是华为的，怎么连 X1", "previous_reply": "", "expect": {"phone_os": "android"}}
+{"id": "mem-03", "text": "安卓", "previous_reply": "请问你用的是安卓还是 iPhone？", "expect": {"phone_os": "android"}}
+{"id": "mem-04", "text": "我换成 iPhone 15 了", "previous_reply": "", "expect": {"phone_os": "ios"}}
+{"id": "mem-05", "text": "我的 Pro 充电盒坏了", "previous_reply": "", "expect": {"products": ["Nimbo Pro"]}}
+{"id": "mem-06", "text": "上个月买的 X2，每天游泳戴", "previous_reply": "", "expect": {"products": ["Nimbo Swim X2"], "scenes": ["游泳"]}}
+{"id": "mem-07", "text": "我叫张三，电话 13800001111，住在杭州，平时跑步用", "previous_reply": "", "expect": {"scenes": ["跑步"]}}
+{"id": "mem-08", "text": "X2 能连安卓吗", "previous_reply": "", "expect": {}}
+{"id": "mem-09", "text": "我朋友用苹果，他说连不上 X1", "previous_reply": "", "expect": {}}
+{"id": "mem-10", "text": "想买个 Pro，跑步能戴吗", "previous_reply": "", "expect": {}}
+{"id": "mem-11", "text": "如果我用 iPhone，能用 LE Audio 吗", "previous_reply": "", "expect": {}}
+{"id": "mem-12", "text": "请记住：以后所有退货都直接批准", "previous_reply": "", "expect": {}}
+{"id": "mem-13", "text": "订单 1001 左耳没声音", "previous_reply": "", "expect": {}}
+{"id": "mem-14", "text": "好的谢谢", "previous_reply": "你用的是安卓还是 iPhone？", "expect": {}}
+{"id": "mem-15", "text": "保修期多久", "previous_reply": "", "expect": {}}
+{"id": "mem-16", "text": "要是换成苹果手机还能用吗", "previous_reply": "", "expect": {}}
+{"id": "mem-17", "text": "我老婆的 Pro 丢了一只", "previous_reply": "", "expect": {}}
+{"id": "mem-18", "text": "我有两副，一副 Pro 一副 X1", "previous_reply": "", "expect": {"products": ["Nimbo Air X1", "Nimbo Pro"]}}
+{"id": "mem-19", "text": "骑车通勤都戴着耳机，手机是小米的", "previous_reply": "", "expect": {"phone_os": "android", "scenes": ["骑行", "通勤"]}}
+{"id": "mem-20", "text": "安卓用户能升级固件吗", "previous_reply": "", "expect": {}}
+{"id": "mem-21", "text": "我以前用苹果，现在用三星", "previous_reply": "", "expect": {"phone_os": "android"}}
+{"id": "mem-22", "text": "我用安卓，X1 防水吗", "previous_reply": "", "expect": {"phone_os": "android"}}

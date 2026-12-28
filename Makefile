@@ -1,4 +1,4 @@
-.PHONY: up test test-real pdf ingest eval eval-full golden-check seed-biz mcp eval-agent chat api worker
+.PHONY: up test test-real pdf ingest eval eval-full golden-check seed-biz mcp eval-agent eval-memory chat api worker
 
 up:
 	docker compose up -d
@@ -35,6 +35,10 @@ mcp:
 
 eval-agent:
 	uv run python evals/run_agent.py
+
+eval-memory:
+	uv run python evals/run_memory.py
+	uv run python evals/run_summary.py
 
 chat:
 	uv run python scripts/chat.py

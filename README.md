@@ -4,13 +4,39 @@
 
 基于 LangGraph 的耳机售后客服 Agent：产品问答（RAG）、售后诊断（工具调用 / MCP）、退货人工审批（interrupt）、长期记忆。设计见 [`docs/design.md`](docs/design.md)，评测见 [`evals/README.md`](evals/README.md)。
 
+![演示：问答、诊断、退货审批、长期记忆](docs/images/demo.gif)
+
+## 架构
+
+```mermaid
+flowchart TD
+    UI["页面：客户 / 主管审批"] -->|"HTTP + SSE"| API["API（FastAPI）"]
+    API --> SUM["摘要：对话太长时压缩"]
+    subgraph G["LangGraph 顶层图"]
+        SUM --> R{"路由：规则 + 便宜模型"}
+        R -->|产品问答| QA["RAG 子图：改写 → 混合检索 → rerank → 阈值闸门 → 回答"]
+        R -->|售后| AG["售后 agent（强模型）"]
+        R -->|无关| OUT["固定话术"]
+        AG -->|建退货单之前| STOP["停下，等主管审批"]
+    end
+    AG --> MCP["MCP 业务服务：订单、保修、退货单、工单"]
+    API -->|"审批结果、记忆抽取入队"| Q["Redis"]
+    Q --> W["worker（arq）"]
+    W -->|主管决定后恢复会话| G
+    G --> PG[("Postgres + pgvector：会话、审批、长期记忆、说明书")]
+    W -->|写长期记忆| PG
+    MCP --> PG
+```
+
+每个阶段的讲解页在 [`docs/explain/`](docs/explain/)，下载后用浏览器打开。
+
 ## 进度
 
 - [x] M1 RAG：PDF 解析（PyMuPDF）→ 按章节分块 → BM25 + 向量 RRF 融合 → rerank → 阈值闸门 → 带引用回答 / 拒答转人工；golden 57 题评测
 - [x] M2 售后 Agent + MCP：router（规则 + 便宜模型）→ RAG 子图 / `create_agent` 售后 agent（强模型 + FastMCP 业务工具 + 说明书检索）；middleware 写槽位、工具超时代码兜底转人工；6 道轨迹题 + 路由评测
 - [x] M3 退货人工审批：`create_rma` 前 interrupt → Postgres checkpointer + 审批表 → 主管 API → Redis / arq worker 恢复会话；24 小时过期、失败重试后转人工；4 道审批轨迹题
 - [x] M4 长期记忆 + 上下文摘要：每轮回复后 worker 抽取用户的手机系统 / 产品 / 场景 → Postgres Store，新会话直接用，用户可查看和删除；长对话在路由前压成摘要，原始消息保留
-- [ ] M5 页面、演示
+- [x] M5 页面和部署：客户 / 主管页面、会话归属校验、限流、每轮 token 和耗时；`docker compose up` 一键启动；CI
 
 ## 当前评测
 

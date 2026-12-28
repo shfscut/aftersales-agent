@@ -65,8 +65,9 @@ answer 必须给出那一种的完整步骤，不能只给通用步骤，也不�
 """
 
 ANSWER_COMPARE = """
-这个问题在比较多款产品，以这一条为准：每一款都要在资料里有原文依据，quote 把每一款的原文都摘出来，cited 填全。
-只要有一款的资料没写，answerable 就填 false：不能只答其中一款，也不能从「没写」推断「不支持」。
+这个问题在比较多款产品，以这一条为准：不填 quote，改填 quotes，每款产品一条，从这一款的资料里逐字摘出回答问题的原文，cited 填全。
+某一款的资料没写，就把它的 quote 留空，answerable 填 false：和问题无关的原文不算依据，
+不能只答其中一款，也不能从「没写」推断「不支持」「不能用」。
 """
 
 
@@ -77,6 +78,20 @@ class Answer(BaseModel):
     answer: str = Field(default="", description="给用户的回答")
     answerable: bool = Field(description="quote 是否足以支撑回答")
     cited: list[int] = Field(default_factory=list, description="quote 所在资料的编号，从 1 开始")
+
+
+class ProductQuote(BaseModel):
+    product: str = Field(description="产品名：Nimbo Air X1、Nimbo Swim X2 或 Nimbo Pro")
+    quote: str = Field(default="", description="这一款的资料里能回答问题的原文，逐字摘抄；没有就留空")
+
+
+class CompareAnswer(BaseModel):
+    """比较题用：每款产品单独摘原文，由代码核对，不靠模型自觉（_all_quoted）。字段顺序同 Answer。"""
+
+    quotes: list[ProductQuote] = Field(default_factory=list, description="每款产品一条")
+    answer: str = Field(default="", description="给用户的回答")
+    answerable: bool = Field(description="每一款是否都有原文支撑回答")
+    cited: list[int] = Field(default_factory=list, description="这些原文所在资料的编号，从 1 开始")
 
 
 class SubQuestions(BaseModel):
@@ -145,8 +160,12 @@ def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
     if not products:
         return {"queries": [query]}
     llm = runtime.context.llm.with_structured_output(SubQuestions, method="function_calling")
+    out: SubQuestions | None = None
     try:
-        out: SubQuestions | None = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
+        for _ in range(MAX_PARSE_ATTEMPTS):  # 和 generate 一样，模型偶尔不调用结构化输出的工具
+            out = llm.invoke([SystemMessage(SPLIT_PROMPT), HumanMessage(query)])
+            if out is not None:
+                break
     except Exception as e:
         log.warning("拆分比较题失败，按原问题检索：%r", e)
         return {"queries": [query]}
@@ -176,20 +195,37 @@ def gate(state: QAState, runtime: Runtime[QAContext]) -> Literal["generate", "no
     return "generate" if all(_has_evidence(g, threshold) for g in state["groups"]) else "no_answer"
 
 
+def _plain(text: str) -> str:
+    """只留文字和数字：模型摘抄表格时会改动竖线、空格和标点。"""
+    return re.sub(r"[\W_]+", "", text).lower()
+
+
+def _all_quoted(quotes: list[ProductQuote], state: QAState) -> bool:
+    """每个子问题的产品都要有一条原文，并且确实出自这个子问题查到的资料。"""
+    for query, docs in zip(state["queries"], state["groups"], strict=True):
+        source = _plain("\n".join(d.page_content for d in docs))
+        parts = [_plain(part) for q in quotes if products_in(q.product) == products_in(query)
+                 for part in re.split(r"[\n。；;…]", q.quote)]
+        if not any(part and part in source for part in parts):
+            return False
+    return True
+
+
 def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     docs = state["docs"]
     context = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs, start=1))
-    structured = runtime.context.llm.with_structured_output(Answer, method="function_calling")
+    comparing = len(state["queries"]) > 1
+    structured = runtime.context.llm.with_structured_output(CompareAnswer if comparing else Answer, method="function_calling")
     memory = runtime.context.memory
     extra = ANSWER_MEMORY.format(memory=memory) if memory else ""
-    if len(state["queries"]) > 1:
+    if comparing:
         extra += ANSWER_COMPARE
     system = ANSWER_PROMPT.format(context=context, memory=extra)
     question = _last_question(state)
     if memory:  # 改写时已经按记忆补全了产品和手机系统，一起给模型，它才会选对那一份步骤
         question = f"{question}\n（补全后的问题：{state['query']}）"
     prompt = [SystemMessage(system), HumanMessage(question)]
-    ans: Answer | None = None
+    ans: Answer | CompareAnswer | None = None
     for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，解析结果为 None
         ans = structured.invoke(prompt)
         if ans is not None and ans.answerable and not ans.answer.strip():
@@ -197,6 +233,9 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
         if ans is not None:
             break
     if ans is None or not ans.answerable:  # 仍然拿不到就按拒答处理，不把半成品给用户
+        return {"outcome": "no_answer"}
+    if isinstance(ans, CompareAnswer) and not _all_quoted(ans.quotes, state):
+        log.info("比较题有产品缺原文依据，拒答：%s", [q.model_dump() for q in ans.quotes])
         return {"outcome": "no_answer"}
     cited = [docs[i - 1] for i in dict.fromkeys(ans.cited) if 1 <= i <= len(docs)]
     citations = [

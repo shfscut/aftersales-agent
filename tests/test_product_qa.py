@@ -13,6 +13,8 @@ from aftersales.graphs.product_qa import (
     ANSWER_COMPARE,
     ANSWER_PROMPT,
     Answer,
+    CompareAnswer,
+    ProductQuote,
     QAContext,
     SubQuestions,
     build_product_qa_graph,
@@ -53,6 +55,8 @@ class FakeLLM:
                 return self.split
             self.generate_calls += 1
             self.answer_prompts.append(prompt)
+            if schema is Answer and isinstance(self.answer, CompareAnswer):  # 没拆分时，按普通回答的格式返回
+                return Answer(**self.answer.model_dump(exclude={"quotes"}))
             return self.answer
 
         return RunnableLambda(run)
@@ -152,7 +156,12 @@ SPLIT = SubQuestions(questions=[X1Q, X2Q])
 
 
 def comparing(split=SPLIT, **kw):
-    return FakeLLM(Answer(answerable=True, answer="X1 更轻。", cited=[1, 3]), split=split, **kw)
+    return FakeLLM(compare_answer({"Nimbo Air X1": "X1 26 克", "Nimbo Swim X2": "X2 29 克"}), split=split, **kw)
+
+
+def compare_answer(quotes: dict[str, str]) -> CompareAnswer:
+    return CompareAnswer(quotes=[ProductQuote(product=p, quote=q) for p, q in quotes.items()],
+                         answer="X1 更轻。", answerable=True, cited=[1, 3])
 
 
 @pytest.mark.parametrize(("q", "expected"), [
@@ -197,7 +206,7 @@ def test_compare_refuses_when_one_product_has_no_evidence(x2_docs):
 def test_bad_split_falls_back_to_original_question(split):
     llm = comparing(split)
     out, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
-    assert llm.split_calls == 1 and retriever.seen == [COMPARE] and out["outcome"] == "answered"
+    assert retriever.seen == [COMPARE] and out["outcome"] == "answered"
 
 
 def test_three_products_split_into_two_falls_back():
@@ -236,3 +245,28 @@ def test_ordinary_answer_prompt_is_unchanged():
     llm = comparing()
     run(llm, [doc(1, "资料正文", 0.9)], [HumanMessage("X2 能游泳戴吗？")])
     assert llm.answer_prompts[0][0].content == ANSWER_PROMPT.format(memory="", context="[1] 资料正文")
+
+
+def test_split_retries_once_when_structured_output_missing():
+    llm = comparing()
+    outputs = [None, SPLIT]
+    llm.with_structured_output = lambda schema, **_: RunnableLambda(
+        lambda _: outputs.pop(0) if schema is SubQuestions else llm.answer)
+    _, _, retriever = run(llm, [doc(1, "x", 0.9)], [HumanMessage(COMPARE)])
+    assert sorted(retriever.seen) == [X1Q, X2Q]
+
+
+BY_PRODUCT = {X1Q: [doc(1, "| 重量 | 26 克 |\n| 蓝牙版本 | 5.3 |", 0.8)], X2Q: [doc(2, "| 重量 | 29 克 |", 0.8)]}
+
+
+@pytest.mark.parametrize(("quotes", "outcome"), [
+    ({"Nimbo Air X1": "| 重量 | 26 克 |", "Nimbo Swim X2": "重量：29 克"}, "answered"),  # 表格符号、标点不影响
+    ({"X1": "重量 26 克；蓝牙版本 5.3", "X2": "重量 29 克"}, "answered"),  # 摘了几处
+    ({"Nimbo Air X1": "重量 26 克"}, "no_answer"),  # 少一款
+    ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": ""}, "no_answer"),
+    ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "资料里没有提到重量"}, "no_answer"),  # 不是原文
+    ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "重量 26 克"}, "no_answer"),  # 拿另一款的原文充数
+])
+def test_compare_needs_a_real_quote_for_every_product(quotes, outcome):
+    out, _, _ = run(FakeLLM(compare_answer(quotes), split=SPLIT), [], [HumanMessage(COMPARE)], by_query=BY_PRODUCT)
+    assert out["outcome"] == outcome

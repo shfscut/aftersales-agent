@@ -1,0 +1,22 @@
+# 公司代理（Zscaler 等）换过证书时才需要。在 .env 里加两行，之后照常 docker compose up：
+#   SSL_CERT_FILE=/绝对路径/ca-bundle.pem      要包含公共根证书和公司根证书
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ca.yml
+
+x-ca: &ca
+  build:
+    context: .
+    secrets: [ca]
+  environment:
+    SSL_CERT_FILE: /run/secrets/ca
+    REQUESTS_CA_BUNDLE: /run/secrets/ca
+  secrets: [ca]
+
+services:
+  setup: *ca
+  mcp: *ca
+  api: *ca
+  worker: *ca
+
+secrets:
+  ca:
+    file: ${SSL_CERT_FILE:?在 .env 里填证书包的绝对路径}

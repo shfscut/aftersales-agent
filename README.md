@@ -40,11 +40,23 @@
 | 记忆使用正确率（5 题 × 4 次，含场景 4） | 1.00 |
 | 摘要后仍记得开头的事（4 题 × 4 次） | 16/16，对话约 8900 → 1400 token |
 
-## 本地运行
+## 一键启动
+
+需要 Docker、一个 OpenAI 兼容接口的 key、一个硅基流动 key。
+
+```bash
+cp .env.example .env       # 填 LLM_API_KEY、SILICONFLOW_API_KEY、SUPERVISOR_TOKEN（主管令牌）
+docker compose up          # 第一次会构建镜像、建表、导入说明书
+```
+
+打开 http://127.0.0.1:8000 。可以试：「X2 能游泳戴吗？」「订单 1001 左耳没声音」「订单 1002 我想退货」，再到「主管审批」批准。
+端口都只对本机开放。公司网络替换过证书时，看 `docker-compose.ca.yml` 开头的说明。
+
+## 本地开发
 
 ```bash
 cp .env.example .env       # 填模型 key、硅基流动 key、SUPERVISOR_TOKEN（主管令牌）；LangSmith 追踪可选
-make up                    # Postgres(pgvector) + Redis
+make up                    # 只启动 Postgres(pgvector) + Redis
 uv sync
 make ingest                # 导入说明书
 make seed-biz              # 业务库（biz schema）和会话表

@@ -1,7 +1,7 @@
 .PHONY: up test test-real pdf ingest eval eval-full golden-check seed-biz mcp eval-agent eval-memory chat api worker
 
 up:
-	docker compose up -d
+	docker compose up -d --wait postgres redis
 
 test:
 	uv run pytest -q

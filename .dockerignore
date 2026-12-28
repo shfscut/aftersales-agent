@@ -1,0 +1,10 @@
+# 只放行镜像需要的文件：.env、缓存、练习文件都不会进镜像
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+!data
+data/*
+!data/manuals
+**/__pycache__

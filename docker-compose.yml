@@ -1,3 +1,37 @@
+# docker compose up：启动全部服务，页面在 http://127.0.0.1:8000
+# make up：只启动 Postgres 和 Redis，其余在本机跑（开发时用）
+# 端口都只对本机开放
+
+x-app: &app
+  build: .
+  image: aftersales-agent
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: postgresql+psycopg://aftersales:aftersales@postgres:5432/aftersales
+    REDIS_URL: redis://redis:6379/0
+    MCP_HOST: 0.0.0.0
+    MCP_URL: http://mcp:8765/mcp
+    API_HOST: 0.0.0.0
+    # 只写名字的，从 .env 取；.env 里没有就不设，用代码里的默认值
+    LLM_BASE_URL:
+    LLM_API_KEY:
+    CHEAP_MODEL:
+    STRONG_MODEL:
+    CHEAP_PRICE_IN:
+    CHEAP_PRICE_OUT:
+    STRONG_PRICE_IN:
+    STRONG_PRICE_OUT:
+    PRICE_CURRENCY:
+    SILICONFLOW_BASE_URL:
+    SILICONFLOW_API_KEY:
+    SUPERVISOR_TOKEN:
+    LANGSMITH_TRACING:
+    LANGSMITH_API_KEY:
+    LANGSMITH_ENDPOINT:
+    LANGSMITH_AGENT_ID:
+    LANGSMITH_AGENT_ENVIRONMENT:
+  volumes: [cache:/app/data/.cache]
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -5,7 +39,7 @@ services:
       POSTGRES_USER: aftersales
       POSTGRES_PASSWORD: aftersales
       POSTGRES_DB: aftersales
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aftersales"]
@@ -13,6 +47,46 @@ services:
       retries: 20
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  # 建表、导入订单和说明书，跑完就退出。说明书没变时不会重新导入
+  setup:
+    <<: *app
+    command: python -m aftersales.setup
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+  mcp:
+    <<: *app
+    command: python -m aftersales.mcp_biz.server
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]
+      interval: 3s
+      retries: 20
+  api:
+    <<: *app
+    command: python -m aftersales.api
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on:
+      mcp: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2)"]
+      interval: 5s
+      retries: 20
+  worker:
+    <<: *app
+    command: python -m aftersales.worker
+    depends_on:
+      mcp: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
 volumes:
   pgdata:
+  cache:

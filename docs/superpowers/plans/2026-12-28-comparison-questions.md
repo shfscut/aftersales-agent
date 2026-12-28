@@ -40,7 +40,7 @@
 **Interfaces:**
 - Produces: 端到端 summary 新增 `evidence_complete: float`、`failed: list[str]`；命令行新增 `--workers`（默认 4）。
 
-- [ ] **Step 1:** 在 `CASES` 末尾按顺序追加 8 题，不动前面的顺序：
+- [x] **Step 1:** 在 `CASES` 末尾按顺序追加 8 题，不动前面的顺序：
 
 ```python
     # --- 跨产品比较（2026-12-28 人工核对） ---
@@ -56,15 +56,15 @@
     ("no_answer", "X1 和 Pro 都能用 Nimbo Link App 吗？", [], ""),
 ```
 
-- [ ] **Step 2:** 运行 `uv run python evals/golden/rag.py`。Expected: 输出 `65`；`git diff evals/golden/rag.jsonl` 只有新增 8 行，编号 rag-58 到 rag-65。
-- [ ] **Step 3:** 运行 `make golden-check`。Expected: 新题没有 E 开头的规则错误（关键词找不到、太宽）。
-- [ ] **Step 4:** 改 `eval_answers(cases, table, workers=4)`：用 `ThreadPoolExecutor` 并发跑题，结果按题目原顺序排列；每题用 `contextvars.copy_context().run` 提交，否则 token 统计会丢。
-- [ ] **Step 5:** 加两项指标，写进 summary 和 Markdown：
+- [x] **Step 2:** 运行 `uv run python evals/golden/rag.py`。Expected: 输出 `65`；`git diff evals/golden/rag.jsonl` 只有新增 8 行，编号 rag-58 到 rag-65。
+- [x] **Step 3:** 运行 `make golden-check`。Expected: 新题没有 E 开头的规则错误（关键词找不到、太宽）。
+- [x] **Step 4:** 改 `eval_answers(cases, table, workers=4)`：用 `ThreadPoolExecutor` 并发跑题，结果按题目原顺序排列；每题用 `contextvars.copy_context().run` 提交，否则 token 统计会丢。
+- [x] **Step 5:** 加两项指标，写进 summary 和 Markdown：
   - `evidence_complete`：可回答题里，`out["docs"]` 覆盖全部 evidence 组的比例。
   - `failed`：可回答题里 verdict 不是 `correct` 的题号，加上无答案题里没有拒答的题号。
-- [ ] **Step 6:** 运行 `uv run python evals/run_rag.py --skip-retrieval --answer --tables manual_chunks --limit 4 --tag smoke`。Expected: 正常输出，token 统计不为 0。删掉 smoke 结果文件。
-- [ ] **Step 7:** 不改产品代码，用同样的参数（去掉 `--limit`）跑 3 次，tag 为 `compare-base-1`、`-2`、`-3`。Expected: rag-45 在 `failed` 里。记下三次「其余可回答题」（rag-01 到 47 去掉 rag-45、47，共 45 题）的正确率，最低值就是 Task 4 的门槛。
-- [ ] **Step 8:** 提交：`eval: 补 8 道跨产品比较题，测旧代码基线`
+- [x] **Step 6:** 运行 `uv run python evals/run_rag.py --skip-retrieval --answer --tables manual_chunks --limit 4 --tag smoke`。Expected: 正常输出，token 统计不为 0。删掉 smoke 结果文件。
+- [x] **Step 7:** 不改产品代码，用同样的参数（去掉 `--limit`）跑 3 次，tag 为 `compare-base-1`、`-2`、`-3`。Expected: rag-45 在 `failed` 里。记下三次「其余可回答题」（rag-01 到 47 去掉 rag-45、47，共 45 题）的正确率，最低值就是 Task 4 的门槛。
+- [x] **Step 8:** 提交：`eval: 补 8 道跨产品比较题，测旧代码基线`
 
 ### Task 2: 拆分、分别检索、逐个过闸门
 
@@ -80,8 +80,8 @@
   - `split(state, runtime) -> dict`，返回 `{"queries": list[str]}`
   - `QAState` 新增 `queries: list[str]`、`groups: list[list[Document]]`（每个子问题查到的资料）；`docs` 仍是合并后的列表
 
-- [ ] **Step 1:** 改测试里的假对象：`FakeLLM.__init__` 增加 `split: SubQuestions | Exception | None = None` 和计数 `split_calls`，`with_structured_output` 在 schema 是 `SubQuestions` 时返回它（是异常就抛出）；`FakeRetriever` 增加 `by_query: dict[str, list[Document]] = {}`，优先按问题返回。
-- [ ] **Step 2:** 写失败的测试（下面的 `ok` 是能回答的 `Answer`，`X1Q, X2Q = "X1 有多重？", "X2 有多重？"`）：
+- [x] **Step 1:** 改测试里的假对象：`FakeLLM.__init__` 增加 `split: SubQuestions | Exception | None = None` 和计数 `split_calls`，`with_structured_output` 在 schema 是 `SubQuestions` 时返回它（是异常就抛出）；`FakeRetriever` 增加 `by_query: dict[str, list[Document]] = {}`，优先按问题返回。
+- [x] **Step 2:** 写失败的测试（下面的 `ok` 是能回答的 `Answer`，`X1Q, X2Q = "X1 有多重？", "X2 有多重？"`）：
 
 ```python
 @pytest.mark.parametrize(("q", "expected"), [
@@ -135,8 +135,8 @@ def test_follow_up_is_split_from_the_rewritten_question():
     assert sorted(retriever.seen) == [X1Q, X2Q]
 ```
 
-- [ ] **Step 3:** 运行 `uv run pytest -q tests/test_product_qa.py`。Expected: 因为导入不到 `SubQuestions`、`products_to_compare` 而失败。
-- [ ] **Step 4:** 实现 `products_in`、`products_to_compare`、`split`。`split` 只在 `products_to_compare(state["query"])` 非空时调用一次 `with_structured_output(SubQuestions, method="function_calling")`。接受结果的条件（全部满足，否则返回原问题，异常要记 warning）：2–3 个；每个 `products_in` 恰好一款；合起来正好等于要比较的产品。提示词：
+- [x] **Step 3:** 运行 `uv run pytest -q tests/test_product_qa.py`。Expected: 因为导入不到 `SubQuestions`、`products_to_compare` 而失败。
+- [x] **Step 4:** 实现 `products_in`、`products_to_compare`、`split`。`split` 只在 `products_to_compare(state["query"])` 非空时调用一次 `with_structured_output(SubQuestions, method="function_calling")`。接受结果的条件（全部满足，否则返回原问题，异常要记 warning）：2–3 个；每个 `products_in` 恰好一款；合起来正好等于要比较的产品。提示词：
 
 ```python
 SPLIT_PROMPT = """Nimbo 有三款耳机：Nimbo Air X1、Nimbo Swim X2、Nimbo Pro。
@@ -146,9 +146,9 @@ SPLIT_PROMPT = """Nimbo 有三款耳机：Nimbo Air X1、Nimbo Swim X2、Nimbo P
 不是在比较这几款产品时（例如 Pro 指的是手机型号），questions 留空。"""
 ```
 
-- [ ] **Step 5:** 改 `retrieve`：`runtime.context.retriever.batch(state["queries"])` 得到 `groups`，按子问题顺序合并，按 `Document.id` 去重保留第一个。改 `gate`：每一组都要通过现有规则（非空；有 rerank 分数时最高分不低于阈值），有一组不过就 `no_answer`。接线：`rewrite → split → retrieve`，更新文件开头的流程图。
-- [ ] **Step 6:** 运行 `make lint && make test`。Expected: 全部通过，原有测试不改断言。
-- [ ] **Step 7:** 提交：`feat: 跨产品比较题拆成子问题分别检索，逐个过闸门`
+- [x] **Step 5:** 改 `retrieve`：`runtime.context.retriever.batch(state["queries"])` 得到 `groups`，按子问题顺序合并，按 `Document.id` 去重保留第一个。改 `gate`：每一组都要通过现有规则（非空；有 rerank 分数时最高分不低于阈值），有一组不过就 `no_answer`。接线：`rewrite → split → retrieve`，更新文件开头的流程图。
+- [x] **Step 6:** 运行 `make lint && make test`。Expected: 全部通过，原有测试不改断言。
+- [x] **Step 7:** 提交：`feat: 跨产品比较题拆成子问题分别检索，逐个过闸门`
 
 ### Task 3: 比较题的回答从严
 
@@ -160,7 +160,7 @@ SPLIT_PROMPT = """Nimbo 有三款耳机：Nimbo Air X1、Nimbo Swim X2、Nimbo P
 - Consumes: Task 2 的 `QAState["queries"]`；长度大于 1 表示拆分过。
 - Produces: 常量 `ANSWER_COMPARE: str`
 
-- [ ] **Step 1:** 让 `FakeLLM` 把收到的生成提示词存进 `answer_prompts: list`，写失败的测试：
+- [x] **Step 1:** 让 `FakeLLM` 把收到的生成提示词存进 `answer_prompts: list`，写失败的测试：
 
 ```python
 def test_compare_answer_requires_evidence_for_every_product():
@@ -171,8 +171,8 @@ def test_ordinary_answer_prompt_is_unchanged():
     assert ANSWER_COMPARE not in llm.answer_prompts[0][0].content
 ```
 
-- [ ] **Step 2:** 运行 `uv run pytest -q tests/test_product_qa.py`。Expected: 导入不到 `ANSWER_COMPARE` 而失败。
-- [ ] **Step 3:** 拆分过的问题，把下面这段接在 `ANSWER_PROMPT` 的 `{memory}` 内容后面；没拆分时提示词逐字不变：
+- [x] **Step 2:** 运行 `uv run pytest -q tests/test_product_qa.py`。Expected: 导入不到 `ANSWER_COMPARE` 而失败。
+- [x] **Step 3:** 拆分过的问题，把下面这段接在 `ANSWER_PROMPT` 的 `{memory}` 内容后面；没拆分时提示词逐字不变：
 
 ```python
 ANSWER_COMPARE = """
@@ -181,8 +181,8 @@ ANSWER_COMPARE = """
 """
 ```
 
-- [ ] **Step 4:** 运行 `make lint && make test`。Expected: 全部通过。
-- [ ] **Step 5:** 提交：`feat: 比较题每一款都有依据才回答`
+- [x] **Step 4:** 运行 `make lint && make test`。Expected: 全部通过。
+- [x] **Step 5:** 提交：`feat: 比较题每一款都有依据才回答`
 
 ### Task 4: 评测对比和文档
 
@@ -193,16 +193,16 @@ ANSWER_COMPARE = """
 **Interfaces:**
 - Consumes: Task 1 的三份基线和「其余可回答题」门槛。
 
-- [ ] **Step 1:** 用 Task 1 Step 7 的参数跑 3 次，tag 为 `compare-split-1`、`-2`、`-3`。逐条核对：
+- [x] **Step 1:** 用 Task 1 Step 7 的参数跑 3 次，tag 为 `compare-split-1`、`-2`、`-3`。逐条核对：
   - rag-45、47、58–62 每次至少对 6 题，rag-45 三次都对
   - rag-48 到 57、rag-63 到 65 每次全部拒答
   - 其余 45 道可回答题，每次正确率不低于基线最低值
-- [ ] **Step 2:** 有一条不满足就停下：用 superpowers:systematic-debugging 看 `.json` 明细，先分清是资料没找到（`evidence_complete`）还是模型没答好，再决定改哪里。改完 3 次全部重跑，失败的那几次也保留记录。仍不满足就如实报告，由用户决定。
-- [ ] **Step 3:** 先启动 `make mcp`，再运行 `uv run python evals/run_agent.py --repeat 0 --tag compare-router`（只评路由，81 题）。Expected: 新增 8 题都路由到 product_qa；有误判就写进 `evals/README.md`，不在这个 PR 里改路由。
-- [ ] **Step 4:** 更新文档：
+- [x] **Step 2:** 有一条不满足就停下：用 superpowers:systematic-debugging 看 `.json` 明细，先分清是资料没找到（`evidence_complete`）还是模型没答好，再决定改哪里。改完 3 次全部重跑，失败的那几次也保留记录。仍不满足就如实报告，由用户决定。
+- [x] **Step 3:** 先启动 `make mcp`，再运行 `uv run python evals/run_agent.py --repeat 0 --tag compare-router`（只评路由，81 题）。Expected: 新增 8 题都路由到 product_qa；有误判就写进 `evals/README.md`，不在这个 PR 里改路由。
+- [x] **Step 4:** 更新文档：
   - ADR 0009，格式同前 8 篇，写明「拒答从严」的代价；加进索引
   - `architecture.md`：流程图加「拆分」，已知限制删掉跨文档比较题、题数改 65
   - `evals/README.md`：新增一节放前后对比表（3 次的原始数字），删掉 rag-45 的「待处理」，题数改 65 = 52 可回答 + 13 无答案；历史结果里的 57 题不改
   - `README.md`：更新产品问答和路由的数字、题数
   - 设计文档状态改为「已实现」
-- [ ] **Step 5:** 运行 `make lint && make test`，确认文档链接有效。提交：`docs: 比较题评测对比和 ADR 0009`
+- [x] **Step 5:** 运行 `make lint && make test`，确认文档链接有效。提交：`docs: 比较题评测对比和 ADR 0009`

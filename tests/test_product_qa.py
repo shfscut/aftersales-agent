@@ -289,6 +289,7 @@ BY_PRODUCT = {X1Q: [X1_SPEC, X2_SPEC], X2Q: [X2_SPEC, X1_SPEC]}  # 真实检索�
     ({"Nimbo Air X1": "| 重量 | 26 克 |", "Nimbo Swim X2": "重量：29 克"}, "answered"),  # 表格符号、标点不影响
     ({"X1": "重量 26 克；蓝牙版本 5.3", "X2": "重量 29 克"}, "answered"),  # 摘了几处
     ({"X1": "[1] 重量 26 克", "X2": "[2] 重量 29 克"}, "answered"),  # 把资料编号也抄了进来
+    ({"X1": "Nimbo Air X1 使用说明书 > 3. 规格参数：重量 26 克", "X2": "重量 29 克...其他"}, "answered"),  # 带标题、省略号
     ({"Nimbo Air X1": "重量 26 克"}, "no_answer"),  # 少一款
     ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": ""}, "no_answer"),
     ({"Nimbo Air X1": "重量 26 克", "Nimbo Swim X2": "资料里没有提到重量"}, "no_answer"),  # 不是原文
@@ -396,7 +397,8 @@ def test_which_product_states_explicit_no():
     x1_no = x1_doc(1, "X1 不支持无线充电")
     out = ask_which(("X1", "X1 不支持无线充电", False, "Nimbo Air X1 不支持"), PRO_YES,
                     by_query={F1: [x1_no], F2: [X2_SILENT], FP: [PRO_QI]})
-    assert out["messages"][-1].content.startswith("Nimbo Pro 支持 Qi 无线充电。Nimbo Air X1 不支持。Nimbo Swim X2 的说明书里没有提到")
+    assert out["messages"][-1].content.startswith(
+        "Nimbo Pro 支持 Qi 无线充电。Nimbo Air X1 的说明书写的是「X1 不支持无线充电」。Nimbo Swim X2 的说明书里没有提到")
     assert [c["chunk_id"] for c in out["citations"]] == ["c3", "c1"]
 
 
@@ -433,3 +435,13 @@ def test_which_product_accepts_harmless_negative_wording():
     """「可以不带手机」不是在说不支持。"""
     out = ask_which(("Pro", "支持 Qi 标准", True, "Nimbo Pro 可以不插线充电。"))
     assert out["messages"][-1].content.startswith("Nimbo Pro 可以不插线充电。")
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_which_product_quotes_the_manual_instead_of_inferring_no(supported):
+    """原文否定的是充电盒，不是无线充电：只引原文，不用模型的结论。"""
+    no_case = x1_doc(1, "| 充电 | 没有充电盒，使用磁吸充电线 |")
+    out = ask_which(PRO_YES, ("X1", "充电 | 没有充电盒，使用磁吸充电线", supported, "X1 不支持无线充电。"),
+                    by_query={F1: [no_case], F2: [X2_SILENT], FP: [PRO_QI]})
+    text = out["messages"][-1].content
+    assert "Nimbo Air X1 的说明书写的是「充电：没有充电盒，使用磁吸充电线」。" in text and "不支持" not in text

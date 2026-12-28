@@ -6,6 +6,7 @@
 
 split 平时什么都不做；问题在比较多款产品时，每款拆一个子问题，分别检索、分别过闸门，
 generate 再核对每一款都有自己说明书里的原文。拆不出来就按原问题检索，但核对照做。
+例外是「哪款支持无线充电」：有原文的直接答，没写的如实说没提到，不要求每款都有依据。
 
 依赖（检索器、模型、工单服务）通过 LangGraph 的 context_schema 在调用时注入，
 图本身不持有任何外部连接，测试时直接换成假的。no_answer 节点是异步的（工单走 MCP），整图用 ainvoke 调用。
@@ -13,6 +14,7 @@ generate 再核对每一款都有自己说明书里的原文。拆不出来就�
 
 import logging
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -30,13 +32,19 @@ log = logging.getLogger(__name__)
 
 MAX_PARSE_ATTEMPTS = 2
 
-PRODUCTS = {"x1", "x2", "pro"}
+PRODUCTS = {"x1": "Nimbo Air X1", "x2": "Nimbo Swim X2", "pro": "Nimbo Pro"}
 _PRODUCT_RE = re.compile(r"(?<![a-z0-9])(?:x1|x2|pro)(?![a-z0-9])", re.I)
 _OTHER_PRO_RE = re.compile(r"(?:iphone|小米)\s*\d+\s*pro|(?:ipad|macbook)\s*pro", re.I)  # 别家的 Pro，不是 Nimbo Pro
 _PRODUCT_NAME_RE = re.compile(r"nimbo|air|swim|x1|x2|pro", re.I)
 _HEADING_RE = re.compile(r"\A【.*】\n")  # 切块时加的「【说明书 > 章节】」，见 rag/documents.py
 _ALL_PRODUCTS_RE = re.compile(r"三款|哪款|哪一款|哪几款|每款")
 
+_WHICH_RE = re.compile(r"哪(?:一|几)?(?:款|个)")
+_SUPERLATIVE_RE = re.compile(r"最|更|比")
+_NEGATION_RE = re.compile(r"不|没有|未|无(?!线)")
+_DENIES_RE = re.compile(r"不支持|不能|不可以|不具备|没有|无法")  # 「可以不带手机」不算
+
+NOT_MENTIONED_TEXT = "{products}的说明书里没有提到，如需确认可以转人工客服。"
 NO_ANSWER_TEXT = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。已经帮你转人工客服，工单号 {ticket_id}，客服会在服务时间内联系你。"
 NO_ANSWER_TEXT_NO_TICKET = "说明书里没有找到能确定回答这个问题的内容，我不想给你不准确的答案。转人工系统暂时不可用，请稍后再试或拨打客服热线。"
 
@@ -52,7 +60,9 @@ SPLIT_PROMPT = """Nimbo 有三款耳机：Nimbo Air X1、Nimbo Swim X2、Nimbo P
 用户的问题可能要比较其中几款。需要比较时，拆成 2 到 3 个子问题：每款产品一个，只问这一款，
 直接问要比较的那一项，不要带「哪个更」「比」这类说法。
 例：「X1 和 X2 哪个更轻」→「X1 有多重？」「X2 有多重？」
-不是在比较这几款产品时（例如 Pro 指的是手机型号），questions 留空。"""
+不是在比较这几款产品时（例如 Pro 指的是手机型号），questions 留空。
+which_has：问「哪款有某个功能、能做某件事」（例如「哪款支持无线充电」）填 true；
+要比较数值、高低、快慢、价格才能回答的（例如「哪款更轻」「哪款便宜」「哪款延迟低」）填 false。"""
 ANSWER_PROMPT = """你是 Nimbo 耳机的售后客服。根据下面编号的资料回答用户问题，按顺序填写：
 1. quote：先从资料里摘出能回答问题的原文（可以是表格里的一行）；找不到就留空。
 2. answer：根据摘出的原文，用简洁的中文回答；不要提「资料」「编号」等字眼。
@@ -72,6 +82,14 @@ ANSWER_COMPARE = """
 这个问题在比较多款产品，以这一条为准：不填 quote，改填 quotes，每款产品一条，从这一款的资料里逐字摘出回答问题的原文，cited 填全。
 某一款的资料没写，就把它的 quote 留空，answerable 填 false。原文必须直接写到要比较的那一项，和问题无关的、要靠别的参数推断的都不算依据，
 不能只答其中一款，也不能从「没写」推断「不支持」「不能用」。
+"""
+
+ANSWER_FEATURE = """
+用户在问哪款产品有某个功能，以这一条为准：不按上面的 quote、answer 填，改填 products，每款产品一条，各看各的资料：
+- quote：从这一款的资料里逐字摘出直接写到这个功能的原文。没写就留空；写的是相近但不同的功能也留空
+  （例如问主动降噪，资料只写了通话降噪；问无线充电，资料只写了用充电线）。
+- supported：原文说有或能，填 true；原文明确说不支持、不能，填 false。
+- sentence：根据原文用一句话回答这一款有没有这个功能，写全产品名，不要提到其他产品；quote 留空时也留空。
 """
 
 
@@ -98,8 +116,22 @@ class CompareAnswer(BaseModel):
     cited: list[int] = Field(default_factory=list, description="这些原文所在资料的编号，从 1 开始")
 
 
+class ProductFeature(BaseModel):
+    product: str = Field(description="产品名：Nimbo Air X1、Nimbo Swim X2 或 Nimbo Pro")
+    quote: str = Field(default="", description="这一款的资料里直接写到这个功能的原文，逐字摘抄；没有就留空")
+    supported: bool = Field(default=False, description="原文是否说这一款有这个功能")
+    sentence: str = Field(default="", description="一句话说明这一款有没有这个功能；quote 留空时也留空")
+
+
+class FeatureAnswer(BaseModel):
+    """「哪款有某功能」用：每款一句，由代码核对后拼成回答，没写的那款不会被说成不支持。"""
+
+    products: list[ProductFeature] = Field(default_factory=list, description="每款产品一条")
+
+
 class SubQuestions(BaseModel):
     questions: list[str] = Field(default_factory=list, description="每款产品一个子问题；不需要拆就留空")
+    which_has: bool = Field(default=False, description="是否在问哪款有某个功能")
 
 
 class QAState(TypedDict, total=False):
@@ -107,6 +139,7 @@ class QAState(TypedDict, total=False):
     query: str
     queries: list[str]  # 实际检索的问题：平时就是 query，比较题是每款产品一个
     products: list[str]  # 要比较的产品；空表示不是比较题
+    which_has: bool  # 在问哪款有某个功能：不要求每款都有依据
     groups: list[list[Document]]  # 每个检索问题各自查到的资料
     docs: list[Document]  # 合并去重后的资料
     citations: list[dict]
@@ -159,6 +192,11 @@ def _covers(questions: list[str], products: set[str]) -> bool:
     return 2 <= len(questions) <= 3 and all(len(a) == 1 for a in asked) and set().union(*asked) == products
 
 
+def _asks_which_has(query: str) -> bool:
+    """模型说是「哪款有某功能」还不够，问法也得像；比高低的一律从严。"""
+    return bool(_WHICH_RE.search(query)) and not _SUPERLATIVE_RE.search(query)
+
+
 def _not_comparing(questions: list[str], products: set[str]) -> bool:
     """模型认为不用拆：留空，或因为 Pro 是别家的型号而原样返回一个问题。"""
     return not questions or (len(questions) == 1 and "pro" in products and products_in(questions[0]) == products)
@@ -182,7 +220,7 @@ def split(state: QAState, runtime: Runtime[QAContext]) -> dict:
         if out is None:
             continue
         if _covers(out.questions, products):
-            return {"queries": out.questions, "products": sorted(products)}
+            return {"queries": out.questions, "products": sorted(products), "which_has": out.which_has and _asks_which_has(query)}
         not_comparing = _not_comparing(out.questions, products)
     # 模型最后认为不是比较题，就按普通问题处理；否则是没拆成，仍按比较题从严回答
     return {"queries": [query], "products": [] if not_comparing else sorted(products)}
@@ -204,10 +242,11 @@ def _has_evidence(docs: list[Document], threshold: float) -> bool:
 def gate(state: QAState, runtime: Runtime[QAContext]) -> Literal["generate", "no_answer"]:
     """确定性闸门：rerank 最高分低于阈值直接拒答，不交给模型判断。没有 rerank 分数时不拦。
 
-    比较题每一款都要过，否则模型会拿一半的数据下结论。
+    比较题每一款都要过，否则模型会拿一半的数据下结论；问哪款有某功能时，有一款过就行。
     """
     threshold = runtime.context.no_answer_threshold
-    return "generate" if all(_has_evidence(g, threshold) for g in state["groups"]) else "no_answer"
+    enough = any if state.get("which_has") else all
+    return "generate" if enough(_has_evidence(g, threshold) for g in state["groups"]) else "no_answer"
 
 
 def _plain(text: str) -> str:
@@ -215,23 +254,67 @@ def _plain(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
-def _quoted_docs(product: str, quotes: list[ProductQuote], docs: list[Document]) -> list[Document]:
+def _quoted_docs(product: str, quotes: Sequence[ProductQuote | ProductFeature], docs: list[Document]) -> list[Document]:
     """这一款的原文出自哪几条资料。只认这一款的说明书和不分产品的售后政策；只有产品名或标题不算。"""
     parts = [_plain(part) for q in quotes if products_in(q.product) == {product}
-             for part in re.split(r"[\n。；;…]", q.quote) if _plain(_PRODUCT_NAME_RE.sub("", part))]
+             for part in re.split(r"[\n。；;…]|\[\d+\]", q.quote) if _plain(_PRODUCT_NAME_RE.sub("", part))]
     own = [d for d in docs if products_in(d.metadata["doc_id"]) <= {product}]
     return [d for d in own if any(part in _plain(_HEADING_RE.sub("", d.page_content)) for part in parts)]
 
 
+def _citations(docs: list[Document]) -> list[dict]:
+    return [
+        {"chunk_id": d.id, "title": d.metadata["title"], "section": d.metadata["section"], "page": d.metadata["page"]}
+        for d in docs
+    ]
+
+
+def _ask[T: BaseModel](llm: Any, schema: type[T], prompt: list, complete: Callable[[T], object]) -> T | None:
+    """要一个结构化回答；没拿到或不完整就重试，仍不行返回 None，按拒答处理，不把半成品给用户。"""
+    structured = llm.with_structured_output(schema, method="function_calling")
+    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，解析结果为 None
+        try:
+            ans = structured.invoke(prompt)
+        except ValidationError as e:  # 漏填必填字段，和没拿到结果一样处理
+            log.warning("回答的结构不完整：%s", e)
+            continue
+        if ans is not None and complete(ans):
+            return ans
+    return None
+
+
+def _which_has(ans: FeatureAnswer, state: QAState) -> dict:
+    """有原文的每款一句，其余说没提到；没有一款确认有这个功能就拒答。"""
+    yes, no, unknown, cited = [], [], [], []
+    for product in sorted(state["products"], key=list(PRODUCTS).index):
+        item = next((i for i in ans.products if products_in(i.product) == {product}), None)
+        quoted = _quoted_docs(product, [item], state["docs"]) if item else []
+        usable = (item and quoted and item.sentence.strip() and products_in(item.sentence) <= {product}
+                  and (_NEGATION_RE.search(item.quote) or (item.supported and not _DENIES_RE.search(item.sentence))))
+        # 最后一条：说「不支持」要有明确的原文，不能从没写推断
+        if not item or not usable:
+            unknown.append(PRODUCTS[product])
+            continue
+        (yes if item.supported else no).append((item.sentence.strip().rstrip("。") + "。", quoted[0]))
+    if not yes:
+        log.info("没有一款确认有这个功能，拒答：%s", ans.model_dump())
+        return {"outcome": "no_answer"}
+    text = "".join(sentence for sentence, _ in yes + no)
+    if unknown:
+        text += NOT_MENTIONED_TEXT.format(products=" 和 ".join(unknown) + " ")
+    for _, d in yes + no:
+        if d not in cited:
+            cited.append(d)
+    return {"messages": [AIMessage(text)], "citations": _citations(cited), "outcome": "answered"}
+
+
 def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
-    docs = state["docs"]
+    docs, llm, memory = state["docs"], runtime.context.llm, runtime.context.memory
+    comparing, which_has = bool(state["products"]), state.get("which_has", False)
     context = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs, start=1))
-    comparing = bool(state["products"])
-    structured = runtime.context.llm.with_structured_output(CompareAnswer if comparing else Answer, method="function_calling")
-    memory = runtime.context.memory
     extra = ANSWER_MEMORY.format(memory=memory) if memory else ""
     if comparing:
-        extra += ANSWER_COMPARE
+        extra += ANSWER_FEATURE if which_has else ANSWER_COMPARE
     system = ANSWER_PROMPT.format(context=context, memory=extra)
     question = _last_question(state)
     # 改写时已经按记忆补全了产品和手机系统，一起给模型，它才会选对那一份步骤；
@@ -239,20 +322,18 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
     if memory or (comparing and state["query"] != question):
         question = f"{question}\n（补全后的问题：{state['query']}）"
     prompt = [SystemMessage(system), HumanMessage(question)]
-    ans: Answer | CompareAnswer | None = None
-    for _ in range(MAX_PARSE_ATTEMPTS):  # 模型偶尔不调用结构化输出的工具，解析结果为 None
-        try:
-            ans = structured.invoke(prompt)
-        except ValidationError as e:  # 漏填必填字段，和没拿到结果一样处理
-            log.warning("回答的结构不完整：%s", e)
-            ans = None
-        if ans is not None and ans.answerable and not ans.answer.strip():
-            ans = None  # 说能回答却没写回答，和没拿到结果一样处理
-        if isinstance(ans, CompareAnswer) and not ans.quotes:
-            ans = None  # 一条原文都没摘就下结论，也算没拿到结果
-        if ans is not None:
-            break
-    if ans is None or not ans.answerable:  # 仍然拿不到就按拒答处理，不把半成品给用户
+
+    if which_has:
+        features = _ask(llm, FeatureAnswer, prompt, lambda a: a.products)
+        return _which_has(features, state) if features else {"outcome": "no_answer"}
+
+    def complete(a: Answer | CompareAnswer) -> bool:
+        if isinstance(a, CompareAnswer) and not a.quotes:
+            return False  # 一条原文都没摘就下结论
+        return not a.answerable or bool(a.answer.strip())  # 说能回答却没写回答，也算不完整
+
+    ans = _ask(llm, CompareAnswer if comparing else Answer, prompt, complete)
+    if ans is None or not ans.answerable:
         return {"outcome": "no_answer"}
     cited = [docs[i - 1] for i in dict.fromkeys(ans.cited) if 1 <= i <= len(docs)]
     if isinstance(ans, CompareAnswer):
@@ -263,11 +344,7 @@ def generate(state: QAState, runtime: Runtime[QAContext]) -> dict:
                 return {"outcome": "no_answer"}
             if not any(d in cited for d in quoted):  # 模型漏引了这一款，补上
                 cited.append(quoted[0])
-    citations = [
-        {"chunk_id": d.id, "title": d.metadata["title"], "section": d.metadata["section"], "page": d.metadata["page"]}
-        for d in cited
-    ]
-    return {"messages": [AIMessage(ans.answer)], "citations": citations, "outcome": "answered"}
+    return {"messages": [AIMessage(ans.answer)], "citations": _citations(cited), "outcome": "answered"}
 
 
 def after_generate(state: QAState) -> Literal["no_answer", "__end__"]:

@@ -2,7 +2,7 @@
 
 > Nimbo 是虚构品牌，说明书、订单等数据全部为本项目自行编写。
 
-基于 LangGraph 的耳机售后客服 Agent：产品问答（RAG）、售后诊断（工具调用 / MCP）、退货人工审批（interrupt）、长期记忆。设计见 [`docs/design.md`](docs/design.md)，评测见 [`evals/README.md`](evals/README.md)。
+基于 LangGraph 的耳机售后客服 Agent：产品问答（RAG）、售后诊断（工具调用 / MCP）、退货人工审批（interrupt）、长期记忆。架构见 [`docs/architecture.md`](docs/architecture.md)，关键决定见 [`docs/adr/`](docs/adr/README.md)，评测见 [`evals/README.md`](evals/README.md)。
 
 ![演示：问答、诊断、退货审批、长期记忆](docs/images/demo.gif)
 
@@ -90,9 +90,14 @@ make mcp                   # 另开终端：业务工具 MCP server（:8765）
 make api                   # 另开终端：页面（:8000）和接口文档（:8000/docs）
 make worker                # 另开终端：审批后恢复会话、处理过期、抽取记忆
 make chat                  # 或者不用 API，直接在命令行对话
+make lint                  # ruff + pyright
 make test                  # 单元测试（假模型，不花钱）
 make test-real             # 真实链路测试
 make eval-full             # 产品问答评测
 make eval-agent            # 售后 agent 轨迹 + 路由评测
 make eval-memory           # 长期记忆 + 会话摘要评测
 ```
+
+## 许可
+
+[MIT](LICENSE)

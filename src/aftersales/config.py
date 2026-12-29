@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     # 对话模型：任何 OpenAI 兼容接口
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
-    cheap_model: str = "deepseek-v4-flash"
+    cheap_model: str = "deepseek-v4.1-flash"
     strong_model: str = "claude-sonnet-5-6"
     judge_model: str = "gpt-5.4"
 
